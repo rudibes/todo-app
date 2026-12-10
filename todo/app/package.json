@@ -1,0 +1,13 @@
+{
+  "name": "todo-addon",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Todo-app als Home Assistant-add-on",
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server/index.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}

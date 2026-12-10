@@ -1,0 +1,83 @@
+# Todo: installatie en gebruik
+
+## 1. Add-on installeren in Home Assistant
+
+1. Ga naar **Instellingen → Add-ons → Add-on-winkel**.
+2. Rechtsboven **⋮ → Repositories**, plak de GitHub-link van deze repository en klik **Toevoegen**.
+3. Vernieuw de pagina, zoek **Todo** en klik **Installeren** (de eerste keer duurt dit een paar minuten).
+4. Tabblad **Configuratie**: vul een **wachtwoord** in (dit gebruik je op je telefoon en laptop). Opslaan.
+5. Tabblad **Info**: zet **Toon in zijbalk** aan en klik **Starten**.
+
+Je kunt de app nu al gebruiken via de zijbalk van Home Assistant (daar hoef je niet in te loggen).
+Thuis op je wifi werkt ook `http://<ip-van-home-assistant>:8099`, maar dan zonder offline werken en
+zonder app-installatie: daarvoor is HTTPS nodig, zie stap 2.
+
+## 2. Van buitenaf bereikbaar met Tailscale (HTTPS)
+
+Tailscale maakt een privé, versleuteld netwerk tussen je apparaten. Er gaat geen poort open in je router.
+
+### Eenmalig instellen
+1. Maak een gratis account op **tailscale.com** (inloggen met je Microsoft- of Google-account kan).
+2. In Home Assistant: installeer de add-on **Tailscale** (staat standaard in de add-on-winkel), start hem,
+   open de **Web UI** en log in met je Tailscale-account.
+3. In de Tailscale-beheeromgeving (login.tailscale.com):
+   - **DNS**: zet **MagicDNS** en **HTTPS Certificates** aan.
+   - **Access controls**: voeg een tag toe, bijvoorbeeld:
+     ```json
+     "tagOwners": { "tag:homeassistant": ["autogroup:admin"] }
+     ```
+   - **Services**: maak een service **todo** aan (poort 443, HTTPS).
+4. In Home Assistant, configuratie van de **Tailscale**-add-on (YAML-modus):
+   ```yaml
+   advertise_tags:
+     - tag:homeassistant
+   services:
+     - name: svc:todo
+       target: http://127.0.0.1:8099
+       protocol: https
+       port: 443
+   ```
+   Herstart de Tailscale-add-on en keur het apparaat goed als host op de **Services**-pagina.
+5. De app staat nu op `https://todo.<jouw-tailnet>.ts.net`.
+
+### Telefoon (Android)
+1. Installeer de **Tailscale**-app uit de Play Store en log in met hetzelfde account.
+2. Open in **Chrome** `https://todo.<jouw-tailnet>.ts.net` en log in met je wachtwoord.
+3. Chrome-menu **⋮ → App installeren** (of *Toevoegen aan startscherm*).
+4. Tip: houd het app-icoon ingedrukt voor de snelkoppeling **Nieuw item**.
+5. Delen vanuit een andere app (bijv. een link in Chrome) → kies **Todo** → het wordt een nieuw item.
+
+### Laptop
+Installeer Tailscale (Windows/Mac), log in, open dezelfde link. In Chrome/Edge kun je hem ook als app installeren.
+
+## 3. Snel invoeren
+
+| Typ | Betekent |
+|---|---|
+| `morgen`, `overmorgen`, `vandaag`, `gisteren` | datum |
+| `vrijdag`, `op vr`, `volgende maandag` | eerstvolgende dag |
+| `12/12`, `12-12-2027`, `12 dec` | vaste datum |
+| `over 3 dagen`, `over 2 weken`, `volgende week`, `weekend` | relatief |
+| `9:00`, `14u30`, `om 9` | tijd |
+| `!1` (of `!`), `!2`, `!3` | hoog, normaal, laag |
+| `#auto`, `#verbouwing_keuken` | project (bestaand of nieuw) |
+
+Wordt iets ten onrechte herkend? Tik op het label onder het invoerveld, dan blijft het gewone tekst.
+
+Sneltoetsen op de laptop: **N** nieuw item, **/** of **Ctrl+K** zoeken, **1–5** weergaven, **Esc** sluiten.
+Op de telefoon: veeg een item **naar rechts** om af te vinken, **naar links** om het naar morgen te verplaatsen.
+
+## 4. Gegevens en backup
+
+- Alles staat in één database in de add-on (`/data/todo.db`) en gaat mee in de **Home Assistant-backups**.
+  Zet je die backups naar OneDrive, dan staat je todo-lijst daar ook.
+- Via **⋯ → Exporteren** download je alles als leesbaar JSON-bestand.
+- Afgevinkte items gaan na **7 dagen** (instelbaar: `archive_after_days`) naar het archief.
+  Je vindt ze terug via **Zoeken → Archief**.
+
+## Opties
+
+| Optie | Uitleg |
+|---|---|
+| `password` | Wachtwoord om in te loggen op telefoon/laptop. Via de HA-zijbalk is geen wachtwoord nodig. |
+| `archive_after_days` | Na hoeveel dagen afgevinkte items naar het archief gaan (standaard 7). |

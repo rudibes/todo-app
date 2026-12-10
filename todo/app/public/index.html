@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#14161a" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <title>Todo</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="app.css">
+  <script type="module" src="js/main.js"></script>
+</head>
+<body>
+  <div id="app" class="app">
+    <aside id="sidebar" class="sidebar" aria-label="Navigatie"></aside>
+
+    <div class="main-wrap">
+      <header class="topbar">
+        <a id="back" class="back" href="#/projecten" hidden aria-label="Terug naar projecten">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+        </a>
+        <h1 id="view-title">Vandaag</h1>
+        <button id="sync-btn" class="sync" type="button" title="Synchroniseren">
+          <span class="dot"></span><span class="sync-text"></span>
+        </button>
+        <button id="menu-btn" class="icon-btn" type="button" aria-label="Menu">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
+        </button>
+      </header>
+
+      <form id="quickadd" class="quickadd" autocomplete="off">
+        <div class="qa-row">
+          <input id="qa-input" type="text" enterkeyhint="send" autocapitalize="sentences"
+                 placeholder="Nieuw: bel garage morgen 9:00 !1 #auto" aria-label="Nieuw item">
+          <button type="submit" class="qa-add" aria-label="Toevoegen">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <button type="button" class="qa-close" id="qa-close" aria-label="Sluiten">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+        <div id="qa-chips" class="chips" aria-live="polite"></div>
+      </form>
+
+      <main id="main" class="main" tabindex="-1"></main>
+    </div>
+
+    <nav id="tabbar" class="tabbar" aria-label="Weergaven"></nav>
+    <button id="fab" class="fab" type="button" aria-label="Nieuw item">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
+    <div id="qa-backdrop" class="qa-backdrop"></div>
+  </div>
+
+  <dialog id="sheet" class="sheet"></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <div id="login" class="login" hidden>
+    <form id="login-form" class="login-card">
+      <img src="icons/icon-192.png" alt="" width="64" height="64">
+      <h2>Todo</h2>
+      <p>Log in met het wachtwoord uit de add-on-configuratie.</p>
+      <input id="login-pw" type="password" autocomplete="current-password" placeholder="Wachtwoord" required>
+      <button type="submit" class="primary">Inloggen</button>
+      <p id="login-error" class="error" hidden></p>
+    </form>
+  </div>
+</body>
+</html>
