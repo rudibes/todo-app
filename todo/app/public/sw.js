@@ -1,6 +1,6 @@
 // Service worker: zorgt dat de app ook zonder verbinding opent.
 // Verhoog VERSION bij elke nieuwe versie van de app.
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 const CACHE = `todo-${VERSION}`;
 const SHELL = [
   './',
@@ -13,7 +13,7 @@ const SHELL = [
   'js/dates.js',
   'js/repeat.js',
   'js/util.js',
-  'js/editor.js',
+  'js/editor.js', 'js/importui.js', 'js/listimport.js',
   'js/notify.js',
   'icons/icon-192.png',
   'icons/icon-512.png',

@@ -104,6 +104,20 @@ export async function saveProject(p) {
   return p;
 }
 
+// Veel items en projecten tegelijk opslaan (import): één transactie, één sync.
+export async function saveMany(items, projects = []) {
+  let t = Date.now();
+  for (const p of projects) { p.updated_at = t++; data.projects.set(p.id, p); }
+  for (const i of items) { i.updated_at = t++; data.items.set(i.id, i); }
+  await tx(['items', 'projects', 'outbox'], 'readwrite', (is, ps, ob) => {
+    for (const p of projects) { ps.put(p); ob.put({ key: 'project:' + p.id, kind: 'project', row: p }); }
+    for (const i of items) { is.put(i); ob.put({ key: 'item:' + i.id, kind: 'item', row: i }); }
+  });
+  data.pending = await countOutbox();
+  emit('local');
+  scheduleSync(300);
+}
+
 export function newItem(fields) {
   const now = Date.now();
   return {

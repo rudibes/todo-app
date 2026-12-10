@@ -81,7 +81,19 @@ Tik op een taak om te openen. Daar vind je:
 Bij een project (knop **Bewerken**): emoji, kleur, groep, sortering (bij *Handmatig* sleep je met de
 puntjes rechts), lijst dupliceren en afdrukken.
 
-## 5. Meldingen
+## 5. Een lijst importeren (bijv. je todo-mail)
+
+Menu **⋯ → Lijst importeren**. Doe dit het liefst op de laptop: open de mail, klik in de tekst,
+**Ctrl+A**, **Ctrl+C**, en plak in het vak met **Ctrl+V**. Kies **Bekijken**.
+
+- Een regel als `14 December maandag` of `Januari 2027:` wordt de datum voor de punten eronder.
+- Een punt met een dubbele punt en sub-punten (`Kopen:`) wordt een project; dat kun je ook omzetten naar één taak met stappen.
+- Sub-punten onder een gewone taak worden stappen. Lange teksten krijgen een korte titel; de volledige tekst staat in de notitie.
+- Taken die er al in staan (zelfde titel) zijn uitgevinkt, dus je kunt dezelfde mail later nog eens plakken.
+
+Er wordt pas iets opgeslagen als je op **Importeer** tikt.
+
+## 6. Meldingen
 
 Meldingen werken in de **geïnstalleerde app** (via Tailscale), niet via de Home Assistant-zijbalk.
 1. Menu **⋯ → Meldingen en ochtendoverzicht → Aanzetten** en sta meldingen toe.
@@ -90,7 +102,7 @@ Meldingen werken in de **geïnstalleerde app** (via Tailscale), niet via de Home
 
 Doe dit op elk apparaat waarop je meldingen wilt krijgen. Tailscale moet op de telefoon aan staan.
 
-## 6. Gegevens en backup
+## 7. Gegevens en backup
 
 - Alles staat in één database in de add-on (`/data/todo.db`) en gaat mee in de **Home Assistant-backups**.
   Zet je die backups naar OneDrive, dan staat je todo-lijst daar ook.

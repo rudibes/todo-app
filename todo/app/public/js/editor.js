@@ -4,6 +4,7 @@ import { today, ymd, addDays, mondayOf, parseYmd, dayLabel, pad } from './dates.
 import { parseRule, ruleToString, describeRule, PRESETS, firstDue } from './repeat.js';
 import { pushState, enablePush, disablePush, testPush, getSettings, putSettings, pushSupported } from './notify.js';
 import { $, esc, short, isDesktop, INGRESS, ICON, COLORS, formatSize, toast } from './util.js';
+import { showImport } from './importui.js';
 
 export const sheet = $('#sheet');
 let hooks = { render: () => {}, toggleDone: () => {}, go: () => {}, showLogin: () => {}, me: () => null };
@@ -486,6 +487,7 @@ export function openMenu() {
       <button type="button" data-menu="notify">Meldingen en ochtendoverzicht</button>
       <button type="button" data-menu="sync">Nu synchroniseren</button>
       <button type="button" data-menu="print">Deze weergave afdrukken</button>
+      <button type="button" data-menu="import">Lijst importeren (uit mail of tekst)</button>
       <a href="api/export" download>Exporteren (JSON-bestand)</a>
       <button type="button" data-menu="help">Hulp bij snel invoeren</button>
       ${INGRESS ? '' : '<button type="button" data-menu="logout" class="danger-text">Uitloggen op dit apparaat</button>'}
@@ -500,6 +502,7 @@ export function openMenu() {
     const m = b.dataset.menu;
     if (m === 'sync') { sheet.close(); await sync(); toast(data.status === 'idle' ? 'Bijgewerkt' : 'Synchroniseren lukt nu niet'); }
     if (m === 'help') showHelp();
+    if (m === 'import') showImport(sheet, hooks);
     if (m === 'notify') showNotify();
     if (m === 'print') { sheet.close(); setTimeout(() => window.print(), 300); }
     if (m === 'logout') {

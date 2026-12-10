@@ -1,5 +1,10 @@
 # Wijzigingen
 
+## 0.3.0
+- **Lijst importeren** (menu ⋯): plak een todo-lijst, bijvoorbeeld een mail aan jezelf.
+  Dag- en maandkoppen worden datums, opsommingen taken, sub-punten stappen, en koppen als `Kopen:` projecten.
+  Je ziet alles eerst en kunt per taak de datum aanpassen of hem overslaan. Wat er al in staat, wordt herkend.
+
 ## 0.2.0
 - **Stappen** (deeltaken) per taak, met voortgang in de lijst.
 - **Herhalen**: dagelijks, werkdagen, wekelijks (op gekozen dagen), maandelijks, jaarlijks of aangepast,
