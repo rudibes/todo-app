@@ -1,5 +1,17 @@
 # Wijzigingen
 
+## 0.2.0
+- **Stappen** (deeltaken) per taak, met voortgang in de lijst.
+- **Herhalen**: dagelijks, werkdagen, wekelijks (op gekozen dagen), maandelijks, jaarlijks of aangepast,
+  eventueel gerekend vanaf het afvinken. Ook in de invoerregel: `elke maandag`, `elke 2 weken`, `maandelijks`.
+- **Herinneringen** per taak als pushmelding op je telefoon/laptop.
+- **Ochtendoverzicht** als pushmelding (tijd instelbaar, standaard 7:30).
+- **Labels** (`@thuis`) met filter in Zoeken.
+- **Bijlagen**: bestanden en foto's tot 25 MB per bestand.
+- **Mijn dag**: taken op Vandaag zetten zonder de datum te wijzigen, plus suggesties.
+- **Projecten**: emoji, kleur, groepen, sortering (o.a. handmatig slepen), lijst dupliceren en afdrukken.
+- Elke nacht een leesbare export naar de map `share/todo` van Home Assistant (30 dagen bewaard).
+
 ## 0.1.0
 - Eerste versie (fase 1): slimme invoer, Vandaag, Komende, Inbox, Projecten, Zoeken en filteren,
   afvinken met automatisch archiveren, offline werken, synchronisatie tussen apparaten.

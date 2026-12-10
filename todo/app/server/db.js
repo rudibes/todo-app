@@ -57,6 +57,41 @@ const MIGRATIONS = [
   CREATE INDEX items_owner ON items(owner_id);
   CREATE INDEX projects_rev ON projects(rev);
   `,
+  // 2: stappen, labels, herinneringen, Mijn dag, bijlagen, projectgroepen, meldingen
+  `
+  ALTER TABLE items ADD COLUMN steps TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE items ADD COLUMN labels TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE items ADD COLUMN reminder_at INTEGER;
+  ALTER TABLE items ADD COLUMN reminder_sent_at INTEGER;
+  ALTER TABLE items ADD COLUMN my_day TEXT;
+  ALTER TABLE items ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE projects ADD COLUMN group_name TEXT;
+  ALTER TABLE projects ADD COLUMN emoji TEXT;
+  ALTER TABLE projects ADD COLUMN sort_mode TEXT;
+  CREATE INDEX items_reminder ON items(reminder_at) WHERE reminder_at IS NOT NULL;
+  CREATE TABLE push_subs (
+    endpoint TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    user_agent TEXT,
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE user_settings (
+    user_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT,
+    PRIMARY KEY (user_id, key)
+  );
+  CREATE TABLE files (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    type TEXT,
+    size INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  `,
 ];
 
 export const OWNER_ID = 'u_owner';
@@ -137,12 +172,16 @@ export class Store {
         const ex = this.db.prepare('SELECT * FROM projects WHERE id = ?').get(p.id);
         if (ex && !this.canWriteProject(userId, ex)) { rejected++; continue; }
         if (ex && ex.updated_at > p.updated_at) { forcedProjects.add(p.id); continue; }
-        this.db.prepare(`INSERT INTO projects (id, owner_id, name, color, sort, archived, created_at, updated_at, deleted, rev)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        keepMissing(p, raw, ex, ['group_name', 'emoji', 'sort_mode', 'color']);
+        this.db.prepare(`INSERT INTO projects (id, owner_id, name, color, sort, archived, created_at, updated_at, deleted,
+            group_name, emoji, sort_mode, rev)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET name=excluded.name, color=excluded.color, sort=excluded.sort,
-            archived=excluded.archived, updated_at=excluded.updated_at, deleted=excluded.deleted, rev=excluded.rev`)
+            archived=excluded.archived, updated_at=excluded.updated_at, deleted=excluded.deleted,
+            group_name=excluded.group_name, emoji=excluded.emoji, sort_mode=excluded.sort_mode, rev=excluded.rev`)
           .run(p.id, ex ? ex.owner_id : userId, p.name, p.color, p.sort, p.archived ? 1 : 0,
-            ex ? ex.created_at : p.created_at, p.updated_at, p.deleted ? 1 : 0, this.nextRev());
+            ex ? ex.created_at : p.created_at, p.updated_at, p.deleted ? 1 : 0,
+            p.group_name, p.emoji, p.sort_mode, this.nextRev());
         accepted++;
       }
       for (const raw of changes.items || []) {
@@ -151,16 +190,20 @@ export class Store {
         const ex = this.db.prepare('SELECT * FROM items WHERE id = ?').get(it.id);
         if (ex && !this.canWriteItem(userId, ex)) { rejected++; continue; }
         if (ex && ex.updated_at > it.updated_at) { forcedItems.add(it.id); continue; }
+        // Oudere app-versies kennen nieuwe velden niet: dan de bestaande waarde houden.
+        keepMissing(it, raw, ex, ['steps', 'labels', 'reminder_at', 'my_day', 'attachments', 'repeat'], true);
         this.db.prepare(`INSERT INTO items (id, owner_id, project_id, title, notes, due_date, due_time, priority, repeat, sort,
-            done_at, archived_at, created_at, updated_at, deleted, rev)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            done_at, archived_at, created_at, updated_at, deleted, steps, labels, reminder_at, my_day, attachments, rev)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id, title=excluded.title, notes=excluded.notes,
             due_date=excluded.due_date, due_time=excluded.due_time, priority=excluded.priority, repeat=excluded.repeat,
             sort=excluded.sort, done_at=excluded.done_at, archived_at=excluded.archived_at,
-            updated_at=excluded.updated_at, deleted=excluded.deleted, rev=excluded.rev`)
+            updated_at=excluded.updated_at, deleted=excluded.deleted, steps=excluded.steps, labels=excluded.labels,
+            reminder_at=excluded.reminder_at, my_day=excluded.my_day, attachments=excluded.attachments, rev=excluded.rev`)
           .run(it.id, ex ? ex.owner_id : userId, it.project_id, it.title, it.notes, it.due_date, it.due_time,
             it.priority, it.repeat, it.sort, it.done_at, it.archived_at,
-            ex ? ex.created_at : it.created_at, it.updated_at, it.deleted ? 1 : 0, this.nextRev());
+            ex ? ex.created_at : it.created_at, it.updated_at, it.deleted ? 1 : 0,
+            it.steps, it.labels, it.reminder_at, it.my_day, it.attachments, this.nextRev());
         accepted++;
       }
       this.db.exec('COMMIT');
@@ -221,6 +264,71 @@ export class Store {
     return { format: 'todo-export', version: 1, exported_at: new Date().toISOString(), projects, items };
   }
 
+  // ---- meldingen (web push) ----
+  savePushSub(userId, sub, userAgent) {
+    this.db.prepare(`INSERT INTO push_subs (endpoint, user_id, p256dh, auth, user_agent, created_at) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id, p256dh=excluded.p256dh, auth=excluded.auth`)
+      .run(sub.endpoint, userId, sub.keys.p256dh, sub.keys.auth, (userAgent || '').slice(0, 200), Date.now());
+  }
+  deletePushSub(endpoint) { this.db.prepare('DELETE FROM push_subs WHERE endpoint = ?').run(endpoint); }
+  pushSubs(userId) { return this.db.prepare('SELECT * FROM push_subs WHERE user_id = ?').all(userId); }
+  allUserIds() { return this.db.prepare('SELECT id FROM users').all().map(r => r.id); }
+
+  // Herinneringen die nu verstuurd moeten worden.
+  dueReminders(now = Date.now()) {
+    return this.db.prepare(`SELECT id, owner_id, title, reminder_at, due_date, due_time FROM items
+      WHERE reminder_at IS NOT NULL AND reminder_at <= ? AND deleted = 0 AND done_at IS NULL AND archived_at IS NULL
+        AND (reminder_sent_at IS NULL OR reminder_sent_at < reminder_at)`).all(now);
+  }
+  markReminderSent(id, now = Date.now()) {
+    this.db.prepare('UPDATE items SET reminder_sent_at = ? WHERE id = ?').run(now, id);
+  }
+
+  // Gegevens voor het ochtendoverzicht.
+  daySummary(userId, todayYmd) {
+    const open = this.db.prepare(`SELECT title, priority, due_date, due_time, my_day FROM items
+      WHERE owner_id = ? AND deleted = 0 AND done_at IS NULL AND archived_at IS NULL
+        AND ((due_date IS NOT NULL AND due_date <= ?) OR my_day = ?)
+      ORDER BY priority, due_time`).all(userId, todayYmd, todayYmd);
+    const overdue = open.filter(i => i.due_date && i.due_date < todayYmd).length;
+    return { total: open.length, overdue, high: open.filter(i => i.priority === 1).map(i => i.title), items: open };
+  }
+
+  // ---- instellingen per gebruiker ----
+  getSettings(userId) {
+    const out = {};
+    for (const r of this.db.prepare('SELECT key, value FROM user_settings WHERE user_id = ?').all(userId)) out[r.key] = r.value;
+    return out;
+  }
+  setSetting(userId, key, value) {
+    this.db.prepare(`INSERT INTO user_settings (user_id, key, value) VALUES (?, ?, ?)
+      ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`).run(userId, key, value == null ? null : String(value));
+  }
+
+  // ---- bijlagen ----
+  addFile(f) {
+    this.db.prepare('INSERT INTO files (id, owner_id, name, type, size, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(f.id, f.owner_id, f.name, f.type, f.size, Date.now());
+  }
+  getFile(id) { return this.db.prepare('SELECT * FROM files WHERE id = ?').get(id); }
+  canReadFile(userId, file) {
+    if (!file) return false;
+    if (file.owner_id === userId) return true;
+    // Gedeelde lijst: bijlage hoort bij een item dat de gebruiker mag zien.
+    const rows = this.db.prepare(`SELECT 1 FROM items WHERE attachments LIKE ? AND project_id IN
+      (SELECT project_id FROM project_members WHERE user_id = ?) LIMIT 1`).get(`%"${file.id}"%`, userId);
+    return !!rows;
+  }
+  // Bestanden waar geen enkel item (meer) naar verwijst.
+  orphanFiles(olderThan) {
+    const used = new Set();
+    for (const r of this.db.prepare("SELECT attachments FROM items WHERE attachments != '[]'").all()) {
+      for (const a of parseJson(r.attachments, [])) used.add(a.id);
+    }
+    return this.db.prepare('SELECT id FROM files WHERE created_at < ?').all(olderThan).map(r => r.id).filter(id => !used.has(id));
+  }
+  deleteFile(id) { this.db.prepare('DELETE FROM files WHERE id = ?').run(id); }
+
   close() { this.db.close(); }
 }
 
@@ -254,7 +362,40 @@ export function validateItem(r) {
     created_at: ts(r.created_at) || updated_at,
     updated_at,
     deleted: !!r.deleted,
+    steps: JSON.stringify(cleanSteps(r.steps)),
+    labels: JSON.stringify(cleanLabels(r.labels)),
+    reminder_at: ts(r.reminder_at),
+    my_day: typeof r.my_day === 'string' && DATE_RE.test(r.my_day) ? r.my_day : null,
+    attachments: JSON.stringify(cleanAttachments(r.attachments)),
   };
+}
+
+function cleanSteps(v) {
+  if (!Array.isArray(v)) return [];
+  return v.slice(0, 200).filter(s => s && typeof s === 'object' && typeof s.title === 'string')
+    .map(s => ({ id: typeof s.id === 'string' ? s.id.slice(0, 64) : Math.random().toString(36).slice(2), title: s.title.slice(0, 500), done: !!s.done }));
+}
+function cleanLabels(v) {
+  if (!Array.isArray(v)) return [];
+  const out = [];
+  for (const l of v) {
+    if (typeof l !== 'string') continue;
+    const t = l.trim().replace(/^@/, '').slice(0, 40);
+    if (t && !out.some(x => x.toLowerCase() === t.toLowerCase())) out.push(t);
+    if (out.length >= 30) break;
+  }
+  return out;
+}
+function cleanAttachments(v) {
+  if (!Array.isArray(v)) return [];
+  return v.slice(0, 50).filter(a => a && typeof a === 'object' && ID_RE.test(a.id || ''))
+    .map(a => ({ id: a.id, name: String(a.name || 'bestand').slice(0, 200), size: Number(a.size) || 0, type: String(a.type || '').slice(0, 100) }));
+}
+
+// Veld niet meegestuurd (oudere app-versie)? Dan bestaande waarde behouden.
+function keepMissing(row, raw, ex, fields) {
+  if (!ex) return;
+  for (const f of fields) if (raw[f] === undefined) row[f] = ex[f];
 }
 
 export function validateProject(r) {
@@ -272,11 +413,22 @@ export function validateProject(r) {
     created_at: ts(r.created_at) || updated_at,
     updated_at,
     deleted: !!r.deleted,
+    group_name: typeof r.group_name === 'string' && r.group_name.trim() ? r.group_name.trim().slice(0, 100) : null,
+    emoji: typeof r.emoji === 'string' && r.emoji.trim() ? r.emoji.trim().slice(0, 16) : null,
+    sort_mode: ['manual', 'prio', 'date', 'alpha', 'created'].includes(r.sort_mode) ? r.sort_mode : null,
   };
 }
 
+const parseJson = (v, d) => { try { return v ? JSON.parse(v) : d; } catch { return d; } };
 function outItem(r) {
-  return { ...r, deleted: !!r.deleted };
+  const { reminder_sent_at, ...rest } = r;
+  return {
+    ...rest,
+    deleted: !!r.deleted,
+    steps: parseJson(r.steps, []),
+    labels: parseJson(r.labels, []),
+    attachments: parseJson(r.attachments, []),
+  };
 }
 function outProject(r) {
   return { ...r, archived: !!r.archived, deleted: !!r.deleted };

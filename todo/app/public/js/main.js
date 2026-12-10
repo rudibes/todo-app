@@ -1,31 +1,19 @@
-import { data, loadLocal, saveItem, saveProject, newItem, newProject, sync, scheduleSync, onChange, login, logout } from './data.js';
+import { data, loadLocal, saveItem, saveProject, newItem, newProject, uid, sync, onChange, login } from './data.js';
 import { parseQuick, normalize } from './parse.js';
-import { today, ymd, addDays, parseYmd, mondayOf, dayLabel, longDayLabel, formatTime } from './dates.js';
-
-const $ = s => document.querySelector(s);
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const short = (s, n = 40) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
-const isDesktop = () => matchMedia('(min-width: 900px)').matches;
-const INGRESS = location.pathname.includes('/api/hassio_ingress/');
+import { today, ymd, addDays, parseYmd, mondayOf, dayLabel, longDayLabel, formatTime, pad } from './dates.js';
+import { nextDue, firstDue, describeRule } from './repeat.js';
+import { refreshPush } from './notify.js';
+import { $, esc, short, isDesktop, INGRESS, ICON, projectIcon, toast } from './util.js';
+import { sheet, initEditor, openEditor, openProjectMenu, openMenu, isEditing } from './editor.js';
 
 const ui = {
   route: { view: 'today', id: null },
   qaIgnore: new Set(),
   showDone: false,
-  search: { q: '', status: 'open', prio: new Set(), period: '', project: '' },
+  showSuggest: false,
+  search: { q: '', status: 'open', prio: new Set(), period: '', project: '', labels: new Set() },
   me: null,
   day: today(),
-};
-
-// ---------- iconen ----------
-const ICON = {
-  today: '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/><circle cx="12" cy="15" r="1.8" class="fill"/></svg>',
-  upcoming: '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4M8 14h2M14 14h2M8 17h2"/></svg>',
-  inbox: '<svg viewBox="0 0 24 24"><path d="M4 13l2.5-7.5h11L20 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M4 13h4.5l1 2.5h5l1-2.5H20"/></svg>',
-  projects: '<svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.2" class="fill"/><circle cx="4.5" cy="12" r="1.2" class="fill"/><circle cx="4.5" cy="18" r="1.2" class="fill"/></svg>',
-  search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>',
-  notes: '<svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h9"/></svg>',
-  folder: '<svg viewBox="0 0 24 24"><path d="M3.5 7a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>',
 };
 
 const VIEWS = [
@@ -39,12 +27,21 @@ const VIEWS = [
 // ---------- selecties ----------
 const live = () => [...data.items.values()].filter(i => !i.deleted);
 const isOpen = i => !i.done_at && !i.archived_at;
+const inToday = (i, t = today()) => isOpen(i) && ((i.due_date && i.due_date <= t) || i.my_day === t);
 const projectsSorted = () => [...data.projects.values()].filter(p => !p.deleted).sort((a, b) => (a.sort - b.sort) || a.name.localeCompare(b.name));
-const projectName = id => (id && data.projects.get(id) && !data.projects.get(id).deleted ? data.projects.get(id).name : null);
+const project = id => { const p = id && data.projects.get(id); return p && !p.deleted ? p : null; };
+const projectName = id => project(id)?.name || null;
 
 const byDate = (a, b) => (a.due_date || '9999').localeCompare(b.due_date || '9999') || (a.due_time || '99').localeCompare(b.due_time || '99') || a.priority - b.priority || a.sort - b.sort;
 const byPrio = (a, b) => a.priority - b.priority || (a.due_time || '99').localeCompare(b.due_time || '99') || a.sort - b.sort;
 const byPrioDate = (a, b) => a.priority - b.priority || (a.due_date || '9999').localeCompare(b.due_date || '9999') || a.sort - b.sort;
+const SORTERS = {
+  prio: byPrioDate,
+  date: byDate,
+  manual: (a, b) => a.sort - b.sort,
+  alpha: (a, b) => a.title.localeCompare(b.title, 'nl', { sensitivity: 'base' }),
+  created: (a, b) => b.created_at - a.created_at,
+};
 
 function counts() {
   const t = today();
@@ -52,11 +49,22 @@ function counts() {
   const perProject = new Map();
   for (const i of live()) {
     if (!isOpen(i)) continue;
-    if (i.due_date && i.due_date <= t) todayN++;
-    if (!i.due_date && !i.project_id) inboxN++;
+    if (inToday(i, t)) todayN++;
+    if (!i.due_date && !i.project_id && i.my_day !== t) inboxN++;
     if (i.project_id) perProject.set(i.project_id, (perProject.get(i.project_id) || 0) + 1);
   }
   return { todayN, inboxN, perProject };
+}
+
+// Projecten gegroepeerd: eerst zonder groep, dan per groep (alfabetisch).
+function groupedProjects() {
+  const groups = new Map([['', []]]);
+  for (const p of projectsSorted()) {
+    const g = p.group_name || '';
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(p);
+  }
+  return [...groups.entries()].filter(([, ps]) => ps.length).sort(([a], [b]) => (a === '' ? -1 : b === '' ? 1 : a.localeCompare(b, 'nl')));
 }
 
 // ---------- routering ----------
@@ -64,6 +72,7 @@ function parseRoute() {
   const h = location.hash.replace(/^#\/?/, '');
   const [a, b] = h.split('/');
   if (a === 'project' && b && data.projects.has(b)) return { view: 'project', id: b };
+  if (a === 'taak' && b) return { view: 'today', id: null, openItem: b };
   const v = VIEWS.find(x => x.hash === a);
   return { view: v ? v.key : 'today', id: null };
 }
@@ -73,14 +82,25 @@ function go(hash) { if (location.hash !== hash) location.hash = hash; else rende
 function itemRow(i, opt = {}) {
   const t = today();
   const meta = [];
+  if (opt.showMyDay && i.my_day === t) meta.push(`<span class="m-myday">${ICON.sun}Mijn dag</span>`);
   if (i.due_date && !opt.hideDate) {
     const cls = i.due_date < t && isOpen(i) ? 'overdue' : i.due_date === t ? 'today' : '';
     meta.push(`<span class="m-date ${cls}">${esc(dayLabel(i.due_date))}</span>`);
   }
   if (i.due_time) meta.push(`<span class="m-time">${esc(formatTime(i.due_time))}</span>`);
-  const pn = projectName(i.project_id);
-  if (pn && !opt.hideProject) meta.push(`<span class="m-proj">${ICON.folder}${esc(pn)}</span>`);
-  if (i.notes && i.notes.trim()) meta.push(`<span class="m-notes" title="Heeft een notitie">${ICON.notes}</span>`);
+  if (i.repeat) meta.push(`<span class="m-icon" title="${esc('Herhaalt ' + describeRule(i.repeat))}">${ICON.repeat}</span>`);
+  if (i.reminder_at && isOpen(i) && i.reminder_at > Date.now()) {
+    const d = new Date(i.reminder_at);
+    const label = ymd(d) === t ? `${d.getHours()}:${pad(d.getMinutes())}` : `${dayLabel(ymd(d))} ${d.getHours()}:${pad(d.getMinutes())}`;
+    meta.push(`<span class="m-rem">${ICON.bell}${esc(label)}</span>`);
+  }
+  const steps = i.steps || [];
+  if (steps.length) meta.push(`<span class="m-steps${steps.every(s => s.done) ? ' all' : ''}">${ICON.steps}${steps.filter(s => s.done).length}/${steps.length}</span>`);
+  const p = project(i.project_id);
+  if (p && !opt.hideProject) meta.push(`<span class="m-proj">${projectIcon(p)}${esc(p.name)}</span>`);
+  for (const l of i.labels || []) meta.push(`<span class="m-label">@${esc(l)}</span>`);
+  if (i.attachments?.length) meta.push(`<span class="m-icon" title="Bijlagen">${ICON.clip}${i.attachments.length}</span>`);
+  if (i.notes && i.notes.trim()) meta.push(`<span class="m-icon" title="Heeft een notitie">${ICON.notes}</span>`);
   if (i.archived_at) meta.push('<span class="m-arch">archief</span>');
   const done = !!(i.done_at || i.archived_at);
   return `<li class="item prio-${i.priority}${done ? ' done' : ''}" data-id="${esc(i.id)}">
@@ -91,11 +111,13 @@ function itemRow(i, opt = {}) {
         <div class="title">${esc(i.title)}</div>
         ${meta.length ? `<div class="meta">${meta.join('')}</div>` : ''}
       </div>
+      ${opt.suggest ? `<button class="add-today" data-action="add-today" title="Toevoegen aan Mijn dag">${ICON.sun}<span>Vandaag</span></button>` : ''}
+      ${opt.drag ? `<button class="handle" aria-label="Verslepen" tabindex="-1">${ICON.handle}</button>` : ''}
     </div>
   </li>`;
 }
 
-const list = (items, opt) => `<ul class="items">${items.map(i => itemRow(i, opt)).join('')}</ul>`;
+const list = (items, opt = {}) => `<ul class="items"${opt.drag ? ' data-drag="1"' : ''}>${items.map(i => itemRow(i, opt)).join('')}</ul>`;
 const section = (title, items, opt = {}, cls = '') => (items.length
   ? `<section class="group ${cls}"><h2 class="group-title">${title}<span class="group-count">${items.length}</span></h2>${list(items, opt)}</section>`
   : '');
@@ -112,14 +134,24 @@ function doneSection(items, opt = {}) {
 function viewToday() {
   const t = today();
   const all = live();
-  const overdue = all.filter(i => isOpen(i) && i.due_date && i.due_date < t).sort(byDate);
-  const todays = all.filter(i => isOpen(i) && i.due_date === t).sort(byPrio);
+  const overdue = all.filter(i => isOpen(i) && i.due_date && i.due_date < t && i.my_day !== t).sort(byDate);
+  const todays = all.filter(i => isOpen(i) && (i.due_date === t || i.my_day === t)).sort(byPrio);
   const startToday = parseYmd(t).getTime();
-  const doneToday = all.filter(i => i.done_at && !i.archived_at && i.done_at >= startToday && (!i.due_date || i.due_date <= t));
+  const doneToday = all.filter(i => i.done_at && !i.archived_at && i.done_at >= startToday);
+  // Suggesties: binnenkort, of belangrijk zonder datum.
+  const soon = ymd(addDays(new Date(), 3));
+  const suggest = all.filter(i => isOpen(i) && !inToday(i, t) && ((i.due_date && i.due_date <= soon) || (!i.due_date && i.priority === 1)))
+    .sort(byPrioDate).slice(0, 20);
   let html = `<p class="date-line">${esc(longDayLabel(t))}</p>`;
   html += section('Achterstallig', overdue, {}, 'overdue-group');
   html += section('Vandaag', todays, { hideDate: true });
-  if (!overdue.length && !todays.length) html += empty('Niets meer voor vandaag', 'Typ hierboven iets nieuws, of kijk in je Inbox.');
+  if (!overdue.length && !todays.length) html += empty('Niets meer voor vandaag', 'Typ hierboven iets nieuws, of kies uit de suggesties.');
+  if (suggest.length) {
+    html += `<section class="group suggest-group">
+      <button class="done-toggle" data-action="toggle-suggest">${ICON.sun}${ui.showSuggest ? 'Verberg' : 'Toon'} suggesties (${suggest.length})</button>
+      ${ui.showSuggest ? list(suggest, { suggest: true }) : ''}
+    </section>`;
+  }
   html += doneSection(doneToday, { hideDate: true });
   return html;
 }
@@ -142,24 +174,25 @@ function viewUpcoming() {
     if (items.length) html += section(label, items, { hideDate: true });
     else if (n < 7) html += `<section class="group empty-day"><h2 class="group-title">${label}</h2></section>`;
   }
-  const later = all.filter(i => i.due_date >= horizon).sort(byDate);
-  html += section('Later', later);
+  html += section('Later', all.filter(i => i.due_date >= horizon).sort(byDate));
   return html;
 }
 
 function viewInbox() {
-  const items = live().filter(i => isOpen(i) && !i.due_date && !i.project_id).sort((a, b) => a.priority - b.priority || b.created_at - a.created_at);
+  const t = today();
+  const items = live().filter(i => isOpen(i) && !i.due_date && !i.project_id && i.my_day !== t).sort((a, b) => a.priority - b.priority || b.created_at - a.created_at);
   if (!items.length) return empty('Inbox is leeg', 'Alles zonder datum en zonder project komt hier terecht. Geef items een dag of een #project om ze in te delen.');
   return `<p class="hint">Zonder datum en zonder project. Tik op een item om het in te delen.</p>` + list(items);
 }
 
 function viewProjects() {
   const { perProject } = counts();
-  const ps = projectsSorted();
-  const rows = ps.map(p => `<li><a class="proj-row" href="#/project/${esc(p.id)}">
-      <span class="proj-icon">${ICON.folder}</span><span class="proj-name">${esc(p.name)}</span>
-      <span class="proj-count">${perProject.get(p.id) || ''}</span></a></li>`).join('');
-  return `${ps.length ? `<ul class="projects">${rows}</ul>` : empty('Nog geen projecten', 'Maak er hieronder een, of typ bij een nieuw item #naam.')}
+  const groups = groupedProjects();
+  const row = p => `<li><a class="proj-row" href="#/project/${esc(p.id)}">
+      <span class="proj-icon">${projectIcon(p)}</span><span class="proj-name">${esc(p.name)}</span>
+      <span class="proj-count">${perProject.get(p.id) || ''}</span></a></li>`;
+  const html = groups.map(([g, ps]) => `${g ? `<h2 class="group-title proj-group">${esc(g)}</h2>` : ''}<ul class="projects">${ps.map(row).join('')}</ul>`).join('');
+  return `${groups.length ? html : empty('Nog geen projecten', 'Maak er hieronder een, of typ bij een nieuw item #naam.')}
     <form class="new-project" data-form="new-project">
       <input name="name" type="text" placeholder="Nieuw project…" aria-label="Naam nieuw project" maxlength="200">
       <button type="submit" class="secondary">Toevoegen</button>
@@ -167,26 +200,40 @@ function viewProjects() {
 }
 
 function viewProject(id) {
-  const p = data.projects.get(id);
-  if (!p || p.deleted) return empty('Project niet gevonden', '');
+  const p = project(id);
+  if (!p) return empty('Project niet gevonden', '');
   const items = live().filter(i => i.project_id === id);
-  const open = items.filter(isOpen).sort(byPrioDate);
+  const mode = p.sort_mode || 'prio';
+  const open = items.filter(isOpen).sort(SORTERS[mode] || byPrioDate);
   const done = items.filter(i => i.done_at && !i.archived_at);
-  return `<div class="proj-head"><button class="secondary small" data-action="project-menu" data-id="${esc(id)}">Project bewerken</button></div>
-    ${open.length ? list(open, { hideProject: true }) : empty('Lijst is leeg', `Typ hierboven om iets aan <b>${esc(p.name)}</b> toe te voegen.`)}
+  const modeLabel = { prio: 'belangrijkheid', date: 'datum', manual: 'handmatig', alpha: 'alfabet', created: 'nieuwste eerst' }[mode];
+  return `<div class="proj-head">
+      ${p.group_name ? `<span class="muted small">${esc(p.group_name)}</span>` : '<span></span>'}
+      <span class="proj-actions"><span class="muted small">Sortering: ${modeLabel}</span>
+      <button class="secondary small" data-action="project-menu" data-id="${esc(id)}">Bewerken</button></span>
+    </div>
+    ${open.length ? list(open, { hideProject: true, drag: mode === 'manual' }) : empty('Lijst is leeg', `Typ hierboven om iets aan <b>${esc(p.name)}</b> toe te voegen.`)}
     ${doneSection(done, { hideProject: true })}`;
+}
+
+function allLabels() {
+  const m = new Map();
+  for (const i of live()) for (const l of i.labels || []) m.set(l.toLowerCase(), l);
+  return [...m.values()].sort((a, b) => a.localeCompare(b, 'nl'));
 }
 
 function viewSearchShell() {
   const s = ui.search;
-  const chip = (group, value, label, on) => `<button type="button" class="fchip${on ? ' on' : ''}" data-filter="${group}" data-value="${value}" aria-pressed="${on}">${label}</button>`;
-  const opts = projectsSorted().map(p => `<option value="${esc(p.id)}"${s.project === p.id ? ' selected' : ''}>${esc(p.name)}</option>`).join('');
+  const chip = (group, value, label, on) => `<button type="button" class="fchip${on ? ' on' : ''}" data-filter="${group}" data-value="${esc(value)}" aria-pressed="${on}">${esc(label)}</button>`;
+  const opts = projectsSorted().map(p => `<option value="${esc(p.id)}"${s.project === p.id ? ' selected' : ''}>${esc(p.emoji ? p.emoji + ' ' : '')}${esc(p.name)}</option>`).join('');
+  const labels = allLabels();
   return `<div class="search">
-    <input id="search-input" type="search" placeholder="Zoek in titels, notities en projecten…" value="${esc(s.q)}" aria-label="Zoeken" enterkeyhint="search">
+    <input id="search-input" type="search" placeholder="Zoek in titels, notities, stappen en labels…" value="${esc(s.q)}" aria-label="Zoeken" enterkeyhint="search">
     <div class="filters">
       <div class="fgroup">${chip('status', 'open', 'Open', s.status === 'open')}${chip('status', 'done', 'Afgevinkt', s.status === 'done')}${chip('status', 'archive', 'Archief', s.status === 'archive')}${chip('status', 'all', 'Alles', s.status === 'all')}</div>
       <div class="fgroup">${chip('prio', '1', 'Hoog', s.prio.has(1))}${chip('prio', '2', 'Normaal', s.prio.has(2))}${chip('prio', '3', 'Laag', s.prio.has(3))}</div>
-      <div class="fgroup">${chip('period', 'overdue', 'Achterstallig', s.period === 'overdue')}${chip('period', 'today', 'Vandaag', s.period === 'today')}${chip('period', 'week', 'Deze week', s.period === 'week')}${chip('period', 'nodate', 'Zonder datum', s.period === 'nodate')}</div>
+      <div class="fgroup">${chip('period', 'overdue', 'Achterstallig', s.period === 'overdue')}${chip('period', 'today', 'Vandaag', s.period === 'today')}${chip('period', 'week', 'Deze week', s.period === 'week')}${chip('period', 'nodate', 'Zonder datum', s.period === 'nodate')}${chip('period', 'repeat', 'Herhalend', s.period === 'repeat')}</div>
+      ${labels.length ? `<div class="fgroup">${labels.map(l => chip('label', l, '@' + l, s.labels.has(l))).join('')}</div>` : ''}
       <select id="search-project" aria-label="Project">
         <option value="">Alle projecten</option><option value="none"${s.project === 'none' ? ' selected' : ''}>Zonder project</option>${opts}
       </select>
@@ -206,13 +253,15 @@ function searchResults() {
     if (s.status === 'archive' && !i.archived_at) return false;
     if (s.prio.size && !s.prio.has(i.priority)) return false;
     if (s.period === 'overdue' && !(i.due_date && i.due_date < t)) return false;
-    if (s.period === 'today' && i.due_date !== t) return false;
+    if (s.period === 'today' && !(i.due_date === t || i.my_day === t)) return false;
     if (s.period === 'week' && !(i.due_date && i.due_date <= weekEnd)) return false;
     if (s.period === 'nodate' && i.due_date) return false;
+    if (s.period === 'repeat' && !i.repeat) return false;
+    if (s.labels.size && !(i.labels || []).some(l => s.labels.has(l))) return false;
     if (s.project === 'none' && i.project_id) return false;
     if (s.project && s.project !== 'none' && i.project_id !== s.project) return false;
     if (terms.length) {
-      const hay = normalize(`${i.title} ${i.notes} ${projectName(i.project_id) || ''}`);
+      const hay = normalize(`${i.title} ${i.notes} ${projectName(i.project_id) || ''} ${(i.labels || []).join(' ')} ${(i.steps || []).map(x => x.title).join(' ')} ${(i.attachments || []).map(a => a.name).join(' ')}`);
       if (!terms.every(w => hay.includes(w))) return false;
     }
     return true;
@@ -220,7 +269,7 @@ function searchResults() {
   items = s.status === 'open' ? items.sort(byDate) : items.sort((a, b) => (b.done_at || b.updated_at) - (a.done_at || a.updated_at));
   const total = items.length;
   const shown = items.slice(0, 300);
-  return `<p class="result-count">${total} ${total === 1 ? 'item' : 'items'}${total > 300 ? ' (eerste 300 getoond)' : ''}</p>${shown.length ? list(shown) : ''}`;
+  return `<p class="result-count">${total} ${total === 1 ? 'item' : 'items'}${total > 300 ? ' (eerste 300 getoond)' : ''}</p>${shown.length ? list(shown, { showMyDay: true }) : ''}`;
 }
 
 function renderNav() {
@@ -229,8 +278,9 @@ function renderNav() {
   const active = ui.route.view === 'project' ? 'projects' : ui.route.view;
   $('#tabbar').innerHTML = VIEWS.map(v => `<a href="#/${v.hash}" class="tab${active === v.key ? ' active' : ''}" ${active === v.key ? 'aria-current="page"' : ''}>
       <span class="tab-icon">${v.icon}${badge[v.key] ? `<span class="badge">${badge[v.key]}</span>` : ''}</span><span class="tab-label">${v.label}</span></a>`).join('');
-  const projects = projectsSorted().map(p => `<a href="#/project/${esc(p.id)}" class="side-link proj${ui.route.view === 'project' && ui.route.id === p.id ? ' active' : ''}">
-      <span class="side-icon">${ICON.folder}</span><span class="side-label">${esc(p.name)}</span><span class="side-count">${perProject.get(p.id) || ''}</span></a>`).join('');
+  const projLink = p => `<a href="#/project/${esc(p.id)}" class="side-link proj${ui.route.view === 'project' && ui.route.id === p.id ? ' active' : ''}">
+      <span class="side-icon">${projectIcon(p)}</span><span class="side-label">${esc(p.name)}</span><span class="side-count">${perProject.get(p.id) || ''}</span></a>`;
+  const projects = groupedProjects().map(([g, ps]) => (g ? `<div class="side-group">${esc(g)}</div>` : '') + ps.map(projLink).join('')).join('');
   $('#sidebar').innerHTML = `<div class="brand"><img src="icons/icon-192.png" alt="" width="28" height="28"><span>Todo</span></div>
     <nav class="side-nav">${VIEWS.filter(v => v.key !== 'projects').map(v => `<a href="#/${v.hash}" class="side-link${active === v.key ? ' active' : ''}">
       <span class="side-icon">${v.icon}</span><span class="side-label">${v.label}</span><span class="side-count">${badge[v.key] || ''}</span></a>`).join('')}</nav>
@@ -253,11 +303,12 @@ function renderStatus() {
 }
 
 function titleFor(r) {
-  if (r.view === 'project') return projectName(r.id) || 'Project';
+  if (r.view === 'project') { const p = project(r.id); return p ? `${p.emoji ? p.emoji + ' ' : ''}${p.name}` : 'Project'; }
   return VIEWS.find(v => v.key === r.view)?.label || 'Todo';
 }
 
 function render() {
+  if (drag) return; // niet hertekenen tijdens slepen
   const prev = ui.route;
   ui.route = parseRoute();
   const sameView = prev.view === ui.route.view && prev.id === ui.route.id;
@@ -270,6 +321,13 @@ function render() {
   renderStatus();
   updateChips();
 
+  if (ui.route.openItem) {
+    const id = ui.route.openItem;
+    history.replaceState(null, '', location.pathname + location.search + '#/vandaag');
+    ui.route = { view: 'today', id: null };
+    setTimeout(() => { if (data.items.has(id)) openEditor(id); }, 0);
+  }
+
   if (ui.route.view === 'search') {
     if (!sameView || !$('#search-input')) {
       main.innerHTML = viewSearchShell();
@@ -279,7 +337,7 @@ function render() {
     return;
   }
   const scroll = sameView ? window.scrollY : 0;
-  if (!sameView) ui.showDone = false;
+  if (!sameView) { ui.showDone = false; ui.showSuggest = false; }
   let html = '';
   switch (ui.route.view) {
     case 'today': html = viewToday(); break;
@@ -309,11 +367,12 @@ function updateChips() {
   const ctx = qaContext();
   const chips = r.tokens.map(t => `<button type="button" class="chip chip-${t.kind}" data-ignore="${esc(t.key)}" title="Tik om dit niet te herkennen">${esc(t.label)}<span aria-hidden="true">×</span></button>`);
   if (val.trim()) {
-    if (!r.due_date && !r.project && !r.newProject && ctx.date) chips.push('<span class="chip ghost">Vandaag</span>');
+    const noPlace = !r.due_date && !r.project && !r.newProject && !r.repeat;
+    if (noPlace && ctx.date) chips.push('<span class="chip ghost">Vandaag</span>');
     if (!r.project && !r.newProject && ctx.project) chips.push(`<span class="chip ghost">${esc(projectName(ctx.project) || '')}</span>`);
-    if (!r.due_date && !r.project && !r.newProject && !ctx.date && !ctx.project) chips.push('<span class="chip ghost">Inbox</span>');
+    if (noPlace && !ctx.date && !ctx.project) chips.push('<span class="chip ghost">Inbox</span>');
   }
-  $('#qa-chips').innerHTML = chips.join('') || (document.activeElement === input ? '<span class="qa-help">Tip: <b>morgen</b>, <b>vrijdag</b>, <b>12/12</b>, <b>9:00</b>, <b>!1</b> (hoog), <b>#project</b></span>' : '');
+  $('#qa-chips').innerHTML = chips.join('') || (document.activeElement === input ? '<span class="qa-help">Tip: <b>morgen</b>, <b>vrijdag</b>, <b>9:00</b>, <b>!1</b>, <b>#project</b>, <b>@label</b>, <b>elke week</b></span>' : '');
 }
 
 async function submitQuick() {
@@ -322,14 +381,15 @@ async function submitQuick() {
   if (!r.title) { input.focus(); return; }
   const ctx = qaContext();
   let project_id = r.project ? r.project.id : null;
-  if (r.newProject) {
-    const p = await saveProject(newProject(r.newProject));
-    project_id = p.id;
-  }
+  if (r.newProject) project_id = (await saveProject(newProject(r.newProject))).id;
   if (!project_id && !r.due_date && ctx.project) project_id = ctx.project;
   let due = r.due_date;
+  if (!due && r.repeat) due = firstDue(r.repeat, today());
   if (!due && !project_id && ctx.date) due = ctx.date;
-  const item = newItem({ title: r.title, due_date: due, due_time: r.due_time, priority: r.priority || 2, project_id });
+  const item = newItem({ title: r.title, due_date: due, due_time: r.due_time, priority: r.priority || 2, project_id, labels: r.labels, repeat: r.repeat });
+  if (project_id && project(project_id)?.sort_mode === 'manual') {
+    item.sort = Math.max(0, ...live().filter(i => i.project_id === project_id).map(i => i.sort || 0)) + 1;
+  }
   await saveItem(item);
   input.value = '';
   ui.qaIgnore.clear();
@@ -361,6 +421,24 @@ async function toggleDone(id, rowEl) {
     rowEl.classList.add('completing');
     await new Promise(r => setTimeout(r, 280));
   }
+  if (completing && it.repeat) {
+    // Herhalende taak: deze afvinken en de volgende aanmaken.
+    const due = nextDue(it.repeat, it.due_date, today());
+    const shift = it.due_date && it.reminder_at ? (parseYmd(due) - parseYmd(it.due_date)) : 0;
+    const { id: _old, ...rest } = it;
+    const next = await saveItem(newItem({
+      ...rest, due_date: due, done_at: null, archived_at: null, my_day: null,
+      reminder_at: it.reminder_at && shift ? it.reminder_at + shift : null,
+      steps: (it.steps || []).map(s => ({ ...s, done: false })),
+      created_at: Date.now(), updated_at: Date.now(),
+    }));
+    const doneRow = await saveItem({ ...it, done_at: Date.now(), archived_at: null, repeat: null });
+    toast(`Afgevinkt · volgende: ${dayLabel(due)}`, async () => {
+      await saveItem({ ...next, deleted: true });
+      await saveItem({ ...prev, updated_at: doneRow.updated_at });
+    });
+    return;
+  }
   const next = await saveItem({ ...it, done_at: completing ? Date.now() : null, archived_at: null });
   if (completing) toast(`Afgevinkt · ${short(it.title, 30)}`, () => saveItem({ ...prev, updated_at: next.updated_at }));
 }
@@ -369,236 +447,17 @@ async function moveTomorrow(id) {
   const it = data.items.get(id);
   if (!it) return;
   const prev = { ...it };
-  const next = await saveItem({ ...it, due_date: ymd(addDays(new Date(), 1)) });
+  const next = await saveItem({ ...it, due_date: ymd(addDays(new Date(), 1)), my_day: null });
   toast(`Naar morgen · ${short(it.title, 30)}`, () => saveItem({ ...prev, updated_at: next.updated_at }));
 }
 
-// ---------- bewerken ----------
-const sheet = $('#sheet');
-let editingId = null;
-let commitTimer = null;
-
-function openEditor(id) {
+async function addToMyDay(id) {
   const it = data.items.get(id);
   if (!it) return;
-  editingId = id;
-  const projOpts = projectsSorted().map(p => `<option value="${esc(p.id)}"${it.project_id === p.id ? ' selected' : ''}>${esc(p.name)}</option>`).join('');
-  const prio = n => `<label class="seg-opt p${n}"><input type="radio" name="priority" value="${n}"${it.priority === n ? ' checked' : ''}><span>${['', 'Hoog', 'Normaal', 'Laag'][n]}</span></label>`;
-  const done = !!(it.done_at || it.archived_at);
-  sheet.innerHTML = `<form class="editor" method="dialog">
-    <div class="sheet-handle" aria-hidden="true"></div>
-    <div class="ed-top">
-      <button type="button" class="check big${done ? ' on' : ''}" data-ed="toggle" aria-label="Afvinken"><svg viewBox="0 0 24 24"><path d="M6 12.5l4 4 8-9"/></svg></button>
-      <textarea name="title" class="ed-title" rows="1" maxlength="1000" aria-label="Titel">${esc(it.title)}</textarea>
-    </div>
-    <div class="field">
-      <span class="label">Datum</span>
-      <div class="ed-row">
-        <input type="date" name="due_date" value="${esc(it.due_date || '')}" aria-label="Datum">
-        <input type="time" name="due_time" value="${esc(it.due_time || '')}" aria-label="Tijd">
-      </div>
-      <div class="quick-dates">
-        <button type="button" data-date="today">Vandaag</button>
-        <button type="button" data-date="tomorrow">Morgen</button>
-        <button type="button" data-date="nextweek">Volgende week</button>
-        <button type="button" data-date="none">Geen datum</button>
-      </div>
-    </div>
-    <div class="field">
-      <span class="label">Belangrijkheid</span>
-      <div class="seg">${prio(1)}${prio(2)}${prio(3)}</div>
-    </div>
-    <div class="field">
-      <span class="label">Project</span>
-      <select name="project_id" aria-label="Project">
-        <option value="">Geen project</option>${projOpts}<option value="__new">+ Nieuw project…</option>
-      </select>
-    </div>
-    <div class="field">
-      <span class="label">Notitie</span>
-      <textarea name="notes" rows="4" maxlength="20000" placeholder="Details, links, stappen…">${esc(it.notes || '')}</textarea>
-    </div>
-    <div class="ed-footer">
-      <button type="button" class="danger" data-ed="delete">Verwijderen</button>
-      <span class="ed-meta">Aangemaakt ${esc(new Date(it.created_at).toLocaleDateString('nl-NL', { day: 'numeric', month: 'short', year: 'numeric' }))}${it.done_at ? ` · afgevinkt ${esc(new Date(it.done_at).toLocaleDateString('nl-NL', { day: 'numeric', month: 'short' }))}` : ''}</span>
-      <button type="submit" class="primary">Klaar</button>
-    </div>
-  </form>`;
-  sheet.showModal();
-  autoGrow(sheet.querySelector('.ed-title'));
-  if (isDesktop()) {
-    const ta = sheet.querySelector('.ed-title');
-    ta.focus();
-    ta.setSelectionRange(ta.value.length, ta.value.length);
-  }
+  const prev = { ...it };
+  const next = await saveItem({ ...it, my_day: today() });
+  toast(`In Mijn dag · ${short(it.title, 30)}`, () => saveItem({ ...prev, updated_at: next.updated_at }));
 }
-
-function autoGrow(el) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; }
-
-async function commitEditor() {
-  clearTimeout(commitTimer);
-  const it = data.items.get(editingId);
-  const form = sheet.querySelector('form.editor');
-  if (!it || !form) return;
-  const f = new FormData(form);
-  const title = String(f.get('title') || '').replace(/\s*\n\s*/g, ' ').trim();
-  let project_id = String(f.get('project_id') || '');
-  if (project_id === '__new') return; // wordt apart afgehandeld
-  const next = {
-    ...it,
-    title: title || it.title,
-    due_date: String(f.get('due_date') || '') || null,
-    due_time: String(f.get('due_time') || '') || null,
-    priority: Number(f.get('priority') || it.priority),
-    project_id: project_id || null,
-    notes: String(f.get('notes') || ''),
-  };
-  if (!next.due_date) next.due_time = null;
-  const changed = ['title', 'due_date', 'due_time', 'priority', 'project_id', 'notes'].some(k => (next[k] ?? null) !== (it[k] ?? null));
-  if (changed) await saveItem(next);
-}
-
-sheet.addEventListener('input', e => {
-  if (!editingId) return;
-  if (e.target.name === 'title') autoGrow(e.target);
-  clearTimeout(commitTimer);
-  commitTimer = setTimeout(commitEditor, 500);
-});
-sheet.addEventListener('change', async e => {
-  if (!editingId) return;
-  if (e.target.name === 'project_id' && e.target.value === '__new') {
-    const name = (prompt('Naam van het nieuwe project:') || '').trim();
-    if (name) {
-      const p = await saveProject(newProject(name));
-      const opt = new Option(p.name, p.id, true, true);
-      e.target.insertBefore(opt, e.target.querySelector('option[value="__new"]'));
-    } else {
-      e.target.value = data.items.get(editingId)?.project_id || '';
-    }
-  }
-  commitEditor();
-});
-sheet.addEventListener('click', async e => {
-  if (e.target === sheet) { sheet.close(); return; } // klik naast het venster
-  const b = e.target.closest('button');
-  if (!b || !editingId) return;
-  const form = sheet.querySelector('form.editor');
-  if (b.dataset.date) {
-    const d = b.dataset.date;
-    form.due_date.value = d === 'today' ? today() : d === 'tomorrow' ? ymd(addDays(new Date(), 1)) : d === 'nextweek' ? ymd(addDays(mondayOf(new Date()), 7)) : '';
-    if (d === 'none') form.due_time.value = '';
-    commitEditor();
-  } else if (b.dataset.ed === 'delete') {
-    const it = data.items.get(editingId);
-    const next = await saveItem({ ...it, deleted: true });
-    sheet.close();
-    toast(`Verwijderd · ${short(it.title, 30)}`, () => saveItem({ ...it, deleted: false, updated_at: next.updated_at }));
-  } else if (b.dataset.ed === 'toggle') {
-    await commitEditor();
-    const id = editingId;
-    sheet.close();
-    toggleDone(id);
-  }
-});
-sheet.addEventListener('close', async () => {
-  if (editingId) await commitEditor();
-  editingId = null;
-  sheet.innerHTML = '';
-});
-
-// ---------- project bewerken ----------
-function openProjectMenu(id) {
-  const p = data.projects.get(id);
-  if (!p) return;
-  editingId = null;
-  sheet.innerHTML = `<form class="editor" method="dialog" data-project="${esc(id)}">
-    <div class="sheet-handle" aria-hidden="true"></div>
-    <div class="field"><span class="label">Naam</span><input name="name" type="text" value="${esc(p.name)}" maxlength="200" aria-label="Projectnaam"></div>
-    <div class="ed-footer">
-      <button type="button" class="danger" data-pm="delete">Project verwijderen</button>
-      <span class="ed-meta"></span>
-      <button type="submit" class="primary">Opslaan</button>
-    </div>
-  </form>`;
-  sheet.showModal();
-  const form = sheet.querySelector('form');
-  form.addEventListener('submit', async () => {
-    const name = form.name.value.trim();
-    if (name && name !== p.name) await saveProject({ ...p, name });
-  });
-  form.querySelector('[data-pm="delete"]').addEventListener('click', async () => {
-    const items = live().filter(i => i.project_id === id);
-    const open = items.filter(isOpen).length;
-    if (!confirm(`Project "${p.name}" verwijderen?${open ? `\n\nDe ${open} open item(s) gaan naar de Inbox.` : ''}`)) return;
-    for (const i of items) await saveItem({ ...i, project_id: null });
-    await saveProject({ ...p, deleted: true });
-    sheet.close();
-    go('#/projecten');
-  });
-}
-
-// ---------- menu ----------
-function openMenu() {
-  editingId = null;
-  const last = data.lastSync ? new Date(data.lastSync).toLocaleString('nl-NL', { dateStyle: 'short', timeStyle: 'short' }) : 'nog niet';
-  sheet.innerHTML = `<form class="editor menu" method="dialog">
-    <div class="sheet-handle" aria-hidden="true"></div>
-    <h2>Todo</h2>
-    <p class="muted">Laatst gesynchroniseerd: ${esc(last)}${data.pending ? ` · ${data.pending} wijziging(en) wachten` : ''}${data.error ? `<br>${esc(data.error)}` : ''}</p>
-    <div class="menu-list">
-      <button type="button" data-menu="sync">Nu synchroniseren</button>
-      <a href="api/export" download>Exporteren (JSON-bestand)</a>
-      <button type="button" data-menu="help">Hulp bij snel invoeren</button>
-      ${INGRESS ? '' : '<button type="button" data-menu="logout" class="danger-text">Uitloggen op dit apparaat</button>'}
-    </div>
-    <p class="muted small">Versie ${esc(ui.me?.version || '?')}</p>
-    <div class="ed-footer"><span></span><span></span><button type="submit" class="primary">Sluiten</button></div>
-  </form>`;
-  sheet.showModal();
-  sheet.querySelector('.menu-list').addEventListener('click', async e => {
-    const b = e.target.closest('[data-menu]');
-    if (!b) return;
-    if (b.dataset.menu === 'sync') { sheet.close(); await sync(); toast(data.status === 'idle' ? 'Bijgewerkt' : 'Synchroniseren lukt nu niet'); }
-    if (b.dataset.menu === 'help') showHelp();
-    if (b.dataset.menu === 'logout') {
-      if (data.pending && !confirm(`Er zijn nog ${data.pending} wijziging(en) die niet verstuurd zijn. Toch uitloggen?`)) return;
-      sheet.close();
-      await logout();
-      render();
-      showLogin();
-    }
-  });
-}
-
-function showHelp() {
-  sheet.querySelector('form').innerHTML = `<div class="sheet-handle" aria-hidden="true"></div>
-    <h2>Snel invoeren</h2>
-    <table class="help">
-      <tr><td><code>morgen</code>, <code>overmorgen</code>, <code>vandaag</code></td><td>Datum</td></tr>
-      <tr><td><code>vrijdag</code>, <code>op vr</code>, <code>volgende maandag</code></td><td>Eerstvolgende dag</td></tr>
-      <tr><td><code>12/12</code>, <code>12-12-2027</code>, <code>12 dec</code></td><td>Vaste datum</td></tr>
-      <tr><td><code>over 3 dagen</code>, <code>over 2 weken</code>, <code>volgende week</code>, <code>weekend</code></td><td>Relatief</td></tr>
-      <tr><td><code>9:00</code>, <code>14u30</code>, <code>om 9</code></td><td>Tijd</td></tr>
-      <tr><td><code>!1</code> of <code>!</code> · <code>!2</code> · <code>!3</code></td><td>Hoog · normaal · laag</td></tr>
-      <tr><td><code>#auto</code>, <code>#verbouwing_keuken</code></td><td>Project (bestaand of nieuw)</td></tr>
-    </table>
-    <p class="muted">Wordt iets ten onrechte herkend? Tik op het label onder het invoerveld, dan blijft het gewoon tekst.</p>
-    <p class="muted">Zonder datum of project: in <b>Vandaag</b> en <b>Komende</b> krijgt het item de datum van vandaag, in een project komt het in dat project, anders in de <b>Inbox</b>.</p>
-    <div class="ed-footer"><span></span><span></span><button type="submit" class="primary">Sluiten</button></div>`;
-}
-
-// ---------- melding onderin ----------
-let toastTimer = null;
-function toast(msg, undo) {
-  const el = $('#toast');
-  el.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button type="button">Ongedaan maken</button>' : ''}`;
-  el.hidden = false;
-  el.classList.add('show');
-  clearTimeout(toastTimer);
-  if (undo) el.querySelector('button').onclick = () => { undo(); hideToast(); };
-  toastTimer = setTimeout(hideToast, undo ? 5000 : 2200);
-}
-function hideToast() { const el = $('#toast'); el.classList.remove('show'); setTimeout(() => { if (!el.classList.contains('show')) el.hidden = true; }, 250); }
 
 // ---------- inloggen ----------
 function showLogin() {
@@ -636,9 +495,9 @@ let suppressClick = false;
 const SWIPE_AT = 90;
 const main = $('#main');
 main.addEventListener('pointerdown', e => {
-  if (e.pointerType === 'mouse') return;
+  if (e.pointerType === 'mouse' || drag) return;
   const li = e.target.closest('.item');
-  if (!li || e.target.closest('.check')) return;
+  if (!li || e.target.closest('.check, .handle, .add-today')) return;
   sw = { li, row: li.querySelector('.row'), x: e.clientX, y: e.clientY, dx: 0, active: false, id: e.pointerId };
 });
 main.addEventListener('pointermove', e => {
@@ -673,6 +532,63 @@ function endSwipe(e) {
 main.addEventListener('pointerup', endSwipe);
 main.addEventListener('pointercancel', endSwipe);
 
+// ---------- slepen om te ordenen (handmatige sortering) ----------
+let drag = null;
+main.addEventListener('pointerdown', e => {
+  const h = e.target.closest('.handle');
+  if (!h) return;
+  e.preventDefault();
+  const li = h.closest('.item');
+  const ul = li.parentElement;
+  const r = li.getBoundingClientRect();
+  drag = { li, ul, id: e.pointerId, grab: e.clientY - r.top };
+  li.classList.add('dragging');
+  try { h.setPointerCapture(e.pointerId); } catch { /* ok */ }
+});
+main.addEventListener('pointermove', e => {
+  if (!drag || e.pointerId !== drag.id) return;
+  e.preventDefault();
+  const { li, ul } = drag;
+  const y = e.clientY;
+  const others = [...ul.children].filter(x => x !== li);
+  let before = null;
+  for (const o of others) {
+    const r = o.getBoundingClientRect();
+    if (y < r.top + r.height / 2) { before = o; break; }
+  }
+  if (before !== li.nextElementSibling || (!before && ul.lastElementChild !== li)) ul.insertBefore(li, before);
+  li.style.transform = '';
+  const natural = li.getBoundingClientRect().top;
+  li.style.transform = `translateY(${y - drag.grab - natural}px)`;
+});
+async function endDrag(e) {
+  if (!drag || e.pointerId !== drag.id) return;
+  const { li, ul } = drag;
+  drag = null;
+  li.classList.remove('dragging');
+  li.style.transform = '';
+  const ids = [...ul.children].map(x => x.dataset.id);
+  const idx = ids.indexOf(li.dataset.id);
+  const get = id => data.items.get(id);
+  const prev = idx > 0 ? get(ids[idx - 1]) : null;
+  const next = idx < ids.length - 1 ? get(ids[idx + 1]) : null;
+  const me = get(li.dataset.id);
+  let s;
+  if (prev && next) s = (prev.sort + next.sort) / 2;
+  else if (prev) s = prev.sort + 1;
+  else if (next) s = next.sort - 1;
+  else return render();
+  if ((prev && Math.abs(s - prev.sort) < 1e-6) || (next && Math.abs(s - next.sort) < 1e-6)) {
+    // te weinig ruimte: hele lijst opnieuw nummeren
+    for (let k = 0; k < ids.length; k++) { const it = get(ids[k]); if (it.sort !== k + 1) await saveItem({ ...it, sort: k + 1 }); }
+  } else if (me.sort !== s) {
+    await saveItem({ ...me, sort: s });
+  }
+  render();
+}
+main.addEventListener('pointerup', endDrag);
+main.addEventListener('pointercancel', endDrag);
+
 // ---------- klikken in de lijst ----------
 main.addEventListener('click', e => {
   if (suppressClick) { e.preventDefault(); return; }
@@ -682,7 +598,9 @@ main.addEventListener('click', e => {
     switch (a.dataset.action) {
       case 'toggle': toggleDone(li.dataset.id, li); return;
       case 'edit': openEditor(li.dataset.id); return;
+      case 'add-today': addToMyDay(li.dataset.id); return;
       case 'toggle-done': ui.showDone = !ui.showDone; render(); return;
+      case 'toggle-suggest': ui.showSuggest = !ui.showSuggest; render(); return;
       case 'project-menu': openProjectMenu(a.dataset.id); return;
     }
   }
@@ -692,6 +610,7 @@ main.addEventListener('click', e => {
     if (filter === 'status') s.status = value;
     if (filter === 'prio') { const n = Number(value); s.prio.has(n) ? s.prio.delete(n) : s.prio.add(n); }
     if (filter === 'period') s.period = s.period === value ? '' : value;
+    if (filter === 'label') s.labels.has(value) ? s.labels.delete(value) : s.labels.add(value);
     main.innerHTML = viewSearchShell();
     $('#results').innerHTML = searchResults();
   }
@@ -721,7 +640,7 @@ $('#qa-input').addEventListener('input', updateChips);
 $('#qa-input').addEventListener('focus', updateChips);
 $('#qa-input').addEventListener('blur', () => setTimeout(updateChips, 150));
 $('#qa-input').addEventListener('keydown', e => { if (e.key === 'Escape') { e.target.value = ''; closeQuickAdd(); updateChips(); } });
-$('#qa-chips').addEventListener('mousedown', e => e.preventDefault()); // focus in het invoerveld houden
+$('#qa-chips').addEventListener('mousedown', e => e.preventDefault());
 $('#qa-chips').addEventListener('click', e => {
   const c = e.target.closest('[data-ignore]');
   if (!c) return;
@@ -753,17 +672,18 @@ window.addEventListener('hashchange', () => {
 });
 onChange(what => {
   if (what === 'status') renderStatus();
-  else if (!sheet.open || !editingId) render();
+  else if (!isEditing()) render();
   else { renderNav(); renderStatus(); }
   if (data.status === 'auth') showLogin();
 });
-sheet.addEventListener('close', () => render());
 
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { checkDay(); sync(); } });
 window.addEventListener('online', () => sync());
 setInterval(() => { if (document.visibilityState === 'visible') sync(); }, 60_000);
 function checkDay() { if (ui.day !== today()) { ui.day = today(); render(); } }
 setInterval(checkDay, 60_000);
+
+initEditor({ render, toggleDone, go, showLogin, me: () => ui.me });
 
 // ---------- opstarten ----------
 async function start() {
@@ -782,9 +702,8 @@ async function start() {
   if (data.status !== 'auth') loadMe();
 
   if ('serviceWorker' in navigator && window.isSecureContext && !INGRESS) {
-    // Alleen herladen bij een update, niet bij de allereerste installatie.
     const hadController = !!navigator.serviceWorker.controller;
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.register('sw.js').then(() => refreshPush()).catch(() => {});
     let reloaded = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (!hadController || reloaded || sheet.open || $('#qa-input').value || !$('#login').hidden) return;

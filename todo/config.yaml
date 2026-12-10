@@ -1,5 +1,5 @@
 name: Todo
-version: "0.1.0"
+version: "0.2.0"
 slug: todo
 description: Snelle todo's, lijstjes per project en (straks) je Outlook-agenda. Werkt offline op telefoon en laptop.
 url: https://github.com/rudibes/todo-app
@@ -18,9 +18,12 @@ ports:
 ports_description:
   8099/tcp: Web-app voor telefoon en laptop (via Tailscale)
 backup: cold
+map:
+  - share:rw
 options:
   password: ""
   archive_after_days: 7
 schema:
   password: password
   archive_after_days: int(1,365)
+  timezone: str?

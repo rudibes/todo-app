@@ -109,6 +109,7 @@ export function newItem(fields) {
   return {
     id: uid(), project_id: null, title: '', notes: '', due_date: null, due_time: null,
     priority: 2, repeat: null, sort: now, done_at: null, archived_at: null,
+    steps: [], labels: [], reminder_at: null, my_day: null, attachments: [],
     created_at: now, updated_at: now, deleted: false, ...fields,
   };
 }
@@ -116,7 +117,7 @@ export function newItem(fields) {
 export function newProject(name) {
   const now = Date.now();
   const maxSort = Math.max(0, ...[...data.projects.values()].map(p => p.sort || 0));
-  return { id: uid(), name, color: null, sort: maxSort + 1, archived: false, created_at: now, updated_at: now, deleted: false };
+  return { id: uid(), name, color: null, emoji: null, group_name: null, sort_mode: null, sort: maxSort + 1, archived: false, created_at: now, updated_at: now, deleted: false };
 }
 
 async function countOutbox() {

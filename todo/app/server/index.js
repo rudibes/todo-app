@@ -6,6 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { Store, OWNER_ID } from './db.js';
+import { loadVapid, sendPush } from './push.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(HERE, '..', 'public');
@@ -22,12 +23,32 @@ function loadConfig() {
     port: Number(process.env.PORT || 8099),
     password: options.password ?? process.env.TODO_PASSWORD ?? '',
     archiveAfterDays: Number(options.archive_after_days ?? process.env.TODO_ARCHIVE_DAYS ?? 7),
+    timezone: validTz(process.env.TZ) || validTz(options.timezone) || 'Europe/Amsterdam',
+    exportDir: process.env.TODO_EXPORT_DIR ?? (fs.existsSync('/share') ? '/share/todo' : ''),
   };
+}
+
+function validTz(tz) {
+  if (!tz) return null;
+  try { new Intl.DateTimeFormat('nl-NL', { timeZone: tz }); return tz; } catch { return null; }
 }
 
 const cfg = loadConfig();
 fs.mkdirSync(cfg.dataDir, { recursive: true });
 const store = new Store(path.join(cfg.dataDir, 'todo.db'));
+const FILES_DIR = path.join(cfg.dataDir, 'files');
+fs.mkdirSync(FILES_DIR, { recursive: true });
+const vapid = loadVapid(path.join(cfg.dataDir, 'vapid.json'));
+const MAX_UPLOAD = 25 * 1024 * 1024;
+const FILE_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
+
+// Lokale datum/tijd in de tijdzone van Home Assistant.
+function localNow(d = new Date()) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone: cfg.timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(d).map(p => [p.type, p.value]));
+  return { ymd: `${parts.year}-${parts.month}-${parts.day}`, hm: `${parts.hour}:${parts.minute}` };
+}
 
 const SALT = crypto.randomBytes(16);
 const PW_HASH = cfg.password ? crypto.scryptSync(String(cfg.password), SALT, 32) : null;
@@ -145,6 +166,60 @@ async function handleApi(req, res, url) {
     return send(res, 200, { ...result, server_time: Date.now() });
   }
 
+  // ---- instellingen ----
+  if (p === '/api/settings' && req.method === 'GET') {
+    return send(res, 200, { ...defaultSettings(), ...store.getSettings(user), timezone: cfg.timezone });
+  }
+  if (p === '/api/settings' && req.method === 'PUT') {
+    const body = await readJson(req, 10_000);
+    if ('morning_time' in body) {
+      const t = String(body.morning_time || '');
+      store.setSetting(user, 'morning_time', /^\d{2}:\d{2}$/.test(t) ? t : '');
+    }
+    return send(res, 200, { ...defaultSettings(), ...store.getSettings(user), timezone: cfg.timezone });
+  }
+
+  // ---- meldingen ----
+  if (p === '/api/push/key') return send(res, 200, { publicKey: vapid.publicKey });
+  if (p === '/api/push/subscribe' && req.method === 'POST') {
+    const body = await readJson(req, 10_000);
+    const sub = body.subscription;
+    if (!sub || typeof sub.endpoint !== 'string' || !/^https:\/\//.test(sub.endpoint) || !sub.keys?.p256dh || !sub.keys?.auth) {
+      return send(res, 400, { error: 'Ongeldig abonnement' });
+    }
+    store.savePushSub(user, sub, req.headers['user-agent']);
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/push/unsubscribe' && req.method === 'POST') {
+    const body = await readJson(req, 10_000);
+    if (body.endpoint) store.deletePushSub(String(body.endpoint));
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/push/test' && req.method === 'POST') {
+    const n = await pushToUser(user, { title: 'Todo', body: 'Meldingen werken op dit apparaat.', url: './#/vandaag', tag: 'test' });
+    return send(res, 200, { sent: n });
+  }
+
+  // ---- bijlagen ----
+  if (p === '/api/files' && req.method === 'POST') return handleUpload(req, res, user);
+  const fm = p.match(/^\/api\/files\/([A-Za-z0-9_-]+)$/);
+  if (fm && req.method === 'GET') {
+    const f = store.getFile(fm[1]);
+    if (!store.canReadFile(user, f)) return send(res, 404, { error: 'Niet gevonden' });
+    const file = path.join(FILES_DIR, f.id);
+    if (!fs.existsSync(file)) return send(res, 404, { error: 'Bestand ontbreekt' });
+    const safeType = /^(image\/(png|jpeg|gif|webp)|application\/pdf|text\/plain)$/.test(f.type || '') ? f.type : 'application/octet-stream';
+    const disp = url.searchParams.has('download') || safeType === 'application/octet-stream' ? 'attachment' : 'inline';
+    res.writeHead(200, {
+      'Content-Type': safeType,
+      'Content-Length': f.size,
+      'Content-Disposition': `${disp}; filename*=UTF-8''${encodeURIComponent(f.name)}`,
+      'Cache-Control': 'private, max-age=86400',
+      'Content-Security-Policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox",
+    });
+    return fs.createReadStream(file).pipe(res);
+  }
+
   if (p === '/api/export' && req.method === 'GET') {
     const stamp = new Date().toISOString().slice(0, 10);
     return send(res, 200, store.exportAll(user), {
@@ -153,6 +228,46 @@ async function handleApi(req, res, url) {
   }
 
   return send(res, 404, { error: 'Onbekend' });
+}
+
+function defaultSettings() {
+  return { morning_time: '07:30' };
+}
+
+async function handleUpload(req, res, user) {
+  const len = Number(req.headers['content-length'] || 0);
+  if (len > MAX_UPLOAD) return send(res, 413, { error: 'Bestand is groter dan 25 MB.' });
+  let name = 'bestand';
+  try { name = decodeURIComponent(String(req.headers['x-filename'] || 'bestand')); } catch { /* standaardnaam */ }
+  name = name.replace(/[\\/\0\r\n]/g, '_').slice(0, 200) || 'bestand';
+  const type = String(req.headers['content-type'] || 'application/octet-stream').split(';')[0].slice(0, 100);
+  const id = crypto.randomBytes(18).toString('base64url');
+  const tmp = path.join(FILES_DIR, `${id}.tmp`);
+  let size = 0;
+  await new Promise((resolve, reject) => {
+    const out = fs.createWriteStream(tmp);
+    req.on('data', chunk => {
+      size += chunk.length;
+      if (size > MAX_UPLOAD) { req.destroy(); out.destroy(); reject(Object.assign(new Error('Bestand is groter dan 25 MB.'), { status: 413 })); }
+    });
+    req.pipe(out);
+    out.on('finish', resolve);
+    out.on('error', reject);
+    req.on('error', reject);
+  }).catch(e => { fs.rmSync(tmp, { force: true }); throw e; });
+  fs.renameSync(tmp, path.join(FILES_DIR, id));
+  store.addFile({ id, owner_id: user, name, type, size });
+  return send(res, 200, { id, name, size, type });
+}
+
+async function pushToUser(userId, message) {
+  let sent = 0;
+  for (const sub of store.pushSubs(userId)) {
+    const r = await sendPush(sub, message, vapid);
+    if (r === 'gone') store.deletePushSub(sub.endpoint);
+    if (r === 'ok') sent++;
+  }
+  return sent;
 }
 
 // ---- statische bestanden ----
@@ -213,18 +328,80 @@ function housekeeping() {
     const n = store.archiveOld(cfg.archiveAfterDays);
     if (n) console.log(`${n} afgevinkte item(s) gearchiveerd`);
     store.purgeDeleted();
+    for (const id of store.orphanFiles(Date.now() - 86400_000)) {
+      fs.rmSync(path.join(FILES_DIR, id), { force: true });
+      store.deleteFile(id);
+    }
   } catch (e) { console.error('Onderhoud mislukt:', e); }
 }
 housekeeping();
 const timer = setInterval(housekeeping, 3600_000);
 
+// Nachtelijke export als leesbaar JSON-bestand (extra vangnet naast de HA-backup).
+function nightlyExport() {
+  if (!cfg.exportDir) return;
+  try {
+    fs.mkdirSync(cfg.exportDir, { recursive: true });
+    const { ymd } = localNow();
+    for (const uid of store.allUserIds()) {
+      const file = path.join(cfg.exportDir, `todo-${uid === OWNER_ID ? 'export' : uid}-${ymd}.json`);
+      fs.writeFileSync(file, JSON.stringify(store.exportAll(uid), null, 1));
+    }
+    const files = fs.readdirSync(cfg.exportDir).filter(f => /^todo-.*\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort();
+    const byUser = new Map();
+    for (const f of files) {
+      const k = f.replace(/-\d{4}-\d{2}-\d{2}\.json$/, '');
+      if (!byUser.has(k)) byUser.set(k, []);
+      byUser.get(k).push(f);
+    }
+    for (const list of byUser.values()) for (const f of list.slice(0, -30)) fs.rmSync(path.join(cfg.exportDir, f), { force: true });
+    console.log(`Export gemaakt in ${cfg.exportDir}`);
+  } catch (e) { console.error('Export mislukt:', e.message); }
+}
+
+// Elke 30 seconden: herinneringen en ochtendoverzicht.
+let lastExportDay = null;
+async function scheduler() {
+  const now = Date.now();
+  try {
+    for (const r of store.dueReminders(now)) {
+      store.markReminderSent(r.id, now);
+      if (now - r.reminder_at > 6 * 3600_000) continue; // te oud (bv. na import of lange storing)
+      const when = r.due_time ? `om ${r.due_time.replace(/^0/, '')}` : '';
+      await pushToUser(r.owner_id, { title: r.title, body: `Herinnering ${when}`.trim(), url: `./#/taak/${r.id}`, tag: `rem-${r.id}` });
+    }
+    const { ymd, hm } = localNow();
+    for (const uid of store.allUserIds()) {
+      const s = { ...defaultSettings(), ...store.getSettings(uid) };
+      if (!s.morning_time || hm < s.morning_time || s.morning_last === ymd) continue;
+      store.setSetting(uid, 'morning_last', ymd);
+      if (hm > addMinutes(s.morning_time, 60)) continue; // server stond uit: niet alsnog midden op de dag
+      const d = store.daySummary(uid, ymd);
+      if (!d.total) continue;
+      const parts = [`${d.total} ${d.total === 1 ? 'taak' : 'taken'} vandaag`];
+      if (d.overdue) parts.push(`${d.overdue} achterstallig`);
+      const top = d.high.slice(0, 3).join(', ');
+      await pushToUser(uid, { title: 'Goedemorgen', body: parts.join(' · ') + (top ? `\nBelangrijk: ${top}` : ''), url: './#/vandaag', tag: 'morning' });
+    }
+    if (hm >= '03:00' && lastExportDay !== ymd) { lastExportDay = ymd; nightlyExport(); }
+  } catch (e) { console.error('Planner-fout:', e); }
+}
+function addMinutes(hm, n) {
+  const [h, m] = hm.split(':').map(Number);
+  const t = Math.min(23 * 60 + 59, h * 60 + m + n);
+  return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+}
+const schedTimer = setInterval(scheduler, 30_000);
+setTimeout(scheduler, 5_000);
+
 server.listen(cfg.port, () => {
-  console.log(`Todo ${VERSION} luistert op poort ${cfg.port} (data: ${cfg.dataDir})`);
+  console.log(`Todo ${VERSION} luistert op poort ${cfg.port} (data: ${cfg.dataDir}, tijdzone: ${cfg.timezone})`);
   if (!PW_HASH) console.warn('LET OP: geen wachtwoord ingesteld. Inloggen via de telefoon kan pas na het instellen ervan.');
 });
 
 function shutdown() {
   clearInterval(timer);
+  clearInterval(schedTimer);
   server.close();
   try { store.close(); } catch { /* al dicht */ }
   process.exit(0);

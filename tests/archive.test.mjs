@@ -24,3 +24,29 @@ test('archiveert afgevinkte items na X dagen', () => {
   s.close();
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('herinneringen en ochtendoverzicht', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'todo-rem-'));
+  const s = new Store(path.join(dir, 't.db'));
+  const now = Date.now();
+  s.sync('u_owner', 0, { items: [
+    { id: 'remDue001', title: 'Nu', reminder_at: now - 1000, due_date: '2026-12-10', priority: 1, updated_at: now },
+    { id: 'remLater1', title: 'Later', reminder_at: now + 3600_000, updated_at: now },
+    { id: 'remDone01', title: 'Klaar', reminder_at: now - 1000, done_at: now, updated_at: now },
+    { id: 'myDay0001', title: 'Mijn dag', my_day: '2026-12-10', updated_at: now },
+    { id: 'overdue01', title: 'Oud', due_date: '2026-12-01', updated_at: now },
+  ] });
+  const due = s.dueReminders(now);
+  assert.deepEqual(due.map(r => r.id), ['remDue001']);
+  s.markReminderSent('remDue001', now);
+  assert.equal(s.dueReminders(now).length, 0);
+  // herinnering verzet naar later en weer verlopen -> opnieuw
+  s.sync('u_owner', 0, { items: [{ id: 'remDue001', title: 'Nu', reminder_at: now + 5000, due_date: '2026-12-10', priority: 1, updated_at: now + 10 }] });
+  assert.equal(s.dueReminders(now + 6000).length, 1);
+  const sum = s.daySummary('u_owner', '2026-12-10');
+  assert.equal(sum.total, 3);
+  assert.equal(sum.overdue, 1);
+  assert.deepEqual(sum.high, ['Nu']);
+  s.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});

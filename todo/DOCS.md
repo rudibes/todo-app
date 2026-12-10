@@ -61,17 +61,42 @@ Installeer Tailscale (Windows/Mac), log in, open dezelfde link. In Chrome/Edge k
 | `9:00`, `14u30`, `om 9` | tijd |
 | `!1` (of `!`), `!2`, `!3` | hoog, normaal, laag |
 | `#auto`, `#verbouwing_keuken` | project (bestaand of nieuw) |
+| `@thuis`, `@winkel` | labels |
+| `elke dag`, `elke werkdag`, `elke maandag`, `elke 2 weken`, `maandelijks`, `om de week` | herhalen |
 
 Wordt iets ten onrechte herkend? Tik op het label onder het invoerveld, dan blijft het gewone tekst.
 
 Sneltoetsen op de laptop: **N** nieuw item, **/** of **Ctrl+K** zoeken, **1–5** weergaven, **Esc** sluiten.
 Op de telefoon: veeg een item **naar rechts** om af te vinken, **naar links** om het naar morgen te verplaatsen.
 
-## 4. Gegevens en backup
+## 4. Taken verder uitwerken
+
+Tik op een taak om te openen. Daar vind je:
+- **Mijn dag**: zet de taak op Vandaag zonder de datum te veranderen. In Vandaag staan ook **suggesties**.
+- **Stappen**: deeltaken die je los afvinkt.
+- **Herhalen**: na afvinken verschijnt automatisch de volgende.
+- **Herinnering**: een melding op een gekozen moment.
+- **Labels**, **notitie** en **bijlagen** (bestanden en foto's, alleen met verbinding).
+
+Bij een project (knop **Bewerken**): emoji, kleur, groep, sortering (bij *Handmatig* sleep je met de
+puntjes rechts), lijst dupliceren en afdrukken.
+
+## 5. Meldingen
+
+Meldingen werken in de **geïnstalleerde app** (via Tailscale), niet via de Home Assistant-zijbalk.
+1. Menu **⋯ → Meldingen en ochtendoverzicht → Aanzetten** en sta meldingen toe.
+2. Kies **Testmelding sturen** om te controleren.
+3. Stel de tijd van het **ochtendoverzicht** in (of zet het uit).
+
+Doe dit op elk apparaat waarop je meldingen wilt krijgen. Tailscale moet op de telefoon aan staan.
+
+## 6. Gegevens en backup
 
 - Alles staat in één database in de add-on (`/data/todo.db`) en gaat mee in de **Home Assistant-backups**.
   Zet je die backups naar OneDrive, dan staat je todo-lijst daar ook.
 - Via **⋯ → Exporteren** download je alles als leesbaar JSON-bestand.
+- Elke nacht (na 3:00) zet de add-on ook automatisch een export in de map **share/todo** van Home Assistant.
+  De laatste 30 dagen blijven bewaard.
 - Afgevinkte items gaan na **7 dagen** (instelbaar: `archive_after_days`) naar het archief.
   Je vindt ze terug via **Zoeken → Archief**.
 
@@ -81,3 +106,4 @@ Op de telefoon: veeg een item **naar rechts** om af te vinken, **naar links** om
 |---|---|
 | `password` | Wachtwoord om in te loggen op telefoon/laptop. Via de HA-zijbalk is geen wachtwoord nodig. |
 | `archive_after_days` | Na hoeveel dagen afgevinkte items naar het archief gaan (standaard 7). |
+| `timezone` | Alleen nodig als de tijden van meldingen niet kloppen, bijv. `Europe/Amsterdam`. |

@@ -77,3 +77,62 @@ test('sync roundtrip and conflicts', async () => {
   assert.equal(exp.items.length, 1);
   assert.equal(exp.projects.length, 1);
 });
+
+test('nieuwe velden: stappen, labels, herinnering, mijn dag', async () => {
+  const c = await loginCookie();
+  const now = Date.now();
+  const item = { id: 'item000002', title: 'Met stappen', steps: [{ id: 's1', title: 'Een', done: true }, { id: 's2', title: 'Twee', done: false }],
+    labels: ['thuis', '@Thuis', 'winkel'], reminder_at: now + 3600_000, my_day: '2026-12-10', repeat: '{"f":"d","i":1}',
+    attachments: [], created_at: now, updated_at: now };
+  let r = await syncReq(c, { since: 0, changes: { items: [item] } });
+  const got = r.items.find(i => i.id === 'item000002');
+  assert.equal(got.steps.length, 2);
+  assert.deepEqual(got.labels, ['thuis', 'winkel']);
+  assert.equal(got.my_day, '2026-12-10');
+  assert.equal(got.reminder_sent_at, undefined, 'interne kolom niet naar buiten');
+  // oudere app-versie zonder nieuwe velden laat ze staan
+  r = await syncReq(c, { since: 0, changes: { items: [{ id: 'item000002', title: 'Oude app', created_at: now, updated_at: now + 1 }] } });
+  const got2 = r.items.find(i => i.id === 'item000002');
+  assert.equal(got2.title, 'Oude app');
+  assert.equal(got2.steps.length, 2);
+  assert.deepEqual(got2.labels, ['thuis', 'winkel']);
+});
+
+test('projectvelden', async () => {
+  const c = await loginCookie();
+  const now = Date.now();
+  const r = await syncReq(c, { since: 0, changes: { projects: [{ id: 'proj000002', name: 'Huis', emoji: '🏠', color: 'green', group_name: 'Thuis', sort_mode: 'manual', created_at: now, updated_at: now }] } });
+  const p = r.projects.find(x => x.id === 'proj000002');
+  assert.equal(p.emoji, '🏠');
+  assert.equal(p.group_name, 'Thuis');
+  assert.equal(p.sort_mode, 'manual');
+});
+
+test('instellingen en push-sleutel', async () => {
+  const c = await loginCookie();
+  let s = await fetch(base + '/api/settings', { headers: { cookie: c } }).then(r => r.json());
+  assert.equal(s.morning_time, '07:30');
+  s = await fetch(base + '/api/settings', { method: 'PUT', headers: { cookie: c, 'content-type': 'application/json' }, body: JSON.stringify({ morning_time: '06:45' }) }).then(r => r.json());
+  assert.equal(s.morning_time, '06:45');
+  const k = await fetch(base + '/api/push/key', { headers: { cookie: c } }).then(r => r.json());
+  assert.equal(Buffer.from(k.publicKey, 'base64url').length, 65);
+  const bad = await fetch(base + '/api/push/subscribe', { method: 'POST', headers: { cookie: c }, body: JSON.stringify({ subscription: { endpoint: 'http://evil' } }) });
+  assert.equal(bad.status, 400);
+});
+
+test('bijlagen uploaden en ophalen', async () => {
+  const c = await loginCookie();
+  const up = await fetch(base + '/api/files', { method: 'POST', headers: { cookie: c, 'content-type': 'text/plain', 'x-filename': encodeURIComponent('boodschappen lijst.txt') }, body: 'melk\nbrood' });
+  assert.equal(up.status, 200);
+  const meta = await up.json();
+  assert.equal(meta.size, 10);
+  assert.equal(meta.name, 'boodschappen lijst.txt');
+  const dl = await fetch(base + `/api/files/${meta.id}`, { headers: { cookie: c } });
+  assert.equal(dl.status, 200);
+  assert.equal(await dl.text(), 'melk\nbrood');
+  assert.equal((await fetch(base + `/api/files/${meta.id}`)).status, 401, 'niet zonder login');
+  const html = await fetch(base + '/api/files', { method: 'POST', headers: { cookie: c, 'content-type': 'text/html', 'x-filename': 'x.html' }, body: '<script>alert(1)</script>' }).then(r => r.json());
+  const dl2 = await fetch(base + `/api/files/${html.id}`, { headers: { cookie: c } });
+  assert.equal(dl2.headers.get('content-type'), 'application/octet-stream', 'html nooit als pagina tonen');
+  assert.match(dl2.headers.get('content-disposition'), /^attachment/);
+});

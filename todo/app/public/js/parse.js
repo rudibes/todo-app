@@ -2,6 +2,7 @@
 // Voorbeeld: "Garage bellen morgen 9:00 !1 #auto"
 //   -> titel "Garage bellen", datum morgen, tijd 09:00, prioriteit hoog, project "auto".
 import { ymd, addDays, startOfDay, mondayOf, MONTH_NAMES, MONTH_SHORT, DAY_NAMES, dayLabel } from './dates.js';
+import { describeRule, ruleToString } from './repeat.js';
 
 const FULL_DAYS = Object.fromEntries(DAY_NAMES.map((n, i) => [n, i]));
 // Korte dagnamen alleen na "op", "volgende", "komende", "a.s." (anders wordt "bel ma" een maandag).
@@ -75,7 +76,7 @@ export function parseQuick(input, { projects = [], now = new Date(), ignore = ne
   while ((m = re.exec(input))) words.push({ raw: m[0], lc: clean(m[0]), start: m.index, end: m.index + m[0].length });
   const used = new Array(words.length).fill(false);
   const tokens = [];
-  const out = { title: '', due_date: null, due_time: null, priority: null, project: null, newProject: null, tokens };
+  const out = { title: '', due_date: null, due_time: null, priority: null, project: null, newProject: null, labels: [], repeat: null, tokens };
 
   const span = (i, n) => words.slice(i, i + n).map(w => w.raw).join(' ');
   const free = (i, n) => { for (let k = i; k < i + n; k++) if (k >= words.length || used[k]) return false; return true; };
@@ -120,6 +121,34 @@ export function parseQuick(input, { projects = [], now = new Date(), ignore = ne
         if (p) out.project = p; else out.newProject = label;
       }
       continue;
+    }
+
+    // @label (meerdere mogelijk)
+    if (/^@[^\s@]+$/.test(words[i].raw)) {
+      const name = words[i].raw.slice(1).replace(/[,;.]+$/, '').replace(/_/g, ' ');
+      if (name && !out.labels.some(l => l.toLowerCase() === name.toLowerCase()) && take(i, 1, 'label', '@' + name)) out.labels.push(name);
+      continue;
+    }
+
+    // Herhalen: "elke dag", "elke werkdag", "elke maandag", "elke 2 weken", "dagelijks", "om de week" …
+    if (!out.repeat) {
+      let rule = null, n = 0;
+      const SIMPLE = { dagelijks: { f: 'd', i: 1 }, wekelijks: { f: 'w', i: 1 }, maandelijks: { f: 'm', i: 1 }, jaarlijks: { f: 'y', i: 1 } };
+      const UNIT = { dag: 'd', dagen: 'd', week: 'w', weken: 'w', maand: 'm', maanden: 'm', jaar: 'y' };
+      if (SIMPLE[w]) { rule = SIMPLE[w]; n = 1; }
+      else if ((w === 'elke' || w === 'elk') && w1 != null) {
+        if (w1 === 'werkdag' || w1 === 'werkdagen') { rule = { f: 'w', i: 1, wd: [1, 2, 3, 4, 5] }; n = 2; }
+        else if (UNIT[w1]) { rule = { f: UNIT[w1], i: 1 }; n = 2; }
+        else if (FULL_DAYS[w1] != null || SHORT_DAYS[w1] != null) { rule = { f: 'w', i: 1, wd: [FULL_DAYS[w1] ?? SHORT_DAYS[w1]] }; n = 2; }
+        else if (toNumber(w1) != null && w2 != null && UNIT[w2]) { rule = { f: UNIT[w2], i: toNumber(w1) }; n = 3; }
+      } else if (w === 'om' && w1 === 'de' && w2 != null && (w2 === 'dag' || w2 === 'week' || w2 === 'maand')) {
+        rule = { f: UNIT[w2], i: 2 }; n = 3;
+      }
+      if (rule && take(i, n, 'repeat', '↻ ' + describeRule(rule))) {
+        out.repeat = ruleToString(rule);
+        i += n - 1;
+        continue;
+      }
     }
 
     // !1 !2 !3 / ! / !! / !hoog / !laag

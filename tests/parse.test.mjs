@@ -73,3 +73,21 @@ test('op connects to date', () => {
   const r = P('Afspraak tandarts op 12/12');
   assert.equal(r.title, 'Afspraak tandarts');
 });
+
+test('labels', () => {
+  const r = P('Lamp kopen @thuis @winkel');
+  assert.equal(r.title, 'Lamp kopen');
+  assert.deepEqual(r.labels, ['thuis', 'winkel']);
+  assert.equal(P('mail naar jan@example.nl').labels.length, 0);
+});
+test('repeat', () => {
+  assert.equal(P('x elke dag').repeat, '{"f":"d","i":1}');
+  assert.equal(P('x elke werkdag').repeat, '{"f":"w","i":1,"wd":[1,2,3,4,5]}');
+  const r = P('Vuilnis buiten zetten elke maandag');
+  assert.equal(r.repeat, '{"f":"w","i":1,"wd":[1]}');
+  assert.equal(r.due_date, null, 'maandag hoort bij de herhaling');
+  assert.equal(r.title, 'Vuilnis buiten zetten');
+  assert.equal(P('x elke 2 weken').repeat, '{"f":"w","i":2}');
+  assert.equal(P('x maandelijks').repeat, '{"f":"m","i":1}');
+  assert.equal(P('x om de week').repeat, '{"f":"w","i":2}');
+});
