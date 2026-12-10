@@ -93,7 +93,20 @@ Menu **⋯ → Lijst importeren**. Doe dit het liefst op de laptop: open de mail
 
 Er wordt pas iets opgeslagen als je op **Importeer** tikt.
 
-## 6. Meldingen
+## 6. Microsoft: Outlook-agenda en To Do
+
+Menu **⋯ → Microsoft: agenda en To Do → Koppelen**. Je krijgt een code; open **microsoft.com/link**, vul de code in
+en log in met je Outlook-account. De app kan alleen **lezen**; hij verandert niets in Outlook of To Do.
+
+- Je afspraken staan bovenaan in **Vandaag** en per dag in **Komende** (elk kwartier bijgewerkt).
+- Bij afspraken krijg je een melding op het moment dat Outlook herinnert. Uitzetten kan in hetzelfde scherm.
+- **To Do importeren**: kies welke lijsten je overzet en of ze een project worden of naar de Inbox gaan.
+  Je kunt dit vaker doen; wat al is overgezet, wordt overgeslagen. Microsoft stopt op 30 juni 2027 met To Do,
+  dus doe dit daarvoor.
+
+De add-on gebruikt een eigen app-registratie bij Microsoft. Een andere gebruiken? Vul `microsoft_client_id` in bij de opties.
+
+## 7. Meldingen
 
 Meldingen werken in de **geïnstalleerde app** (via Tailscale), niet via de Home Assistant-zijbalk.
 1. Menu **⋯ → Meldingen en ochtendoverzicht → Aanzetten** en sta meldingen toe.
@@ -102,7 +115,7 @@ Meldingen werken in de **geïnstalleerde app** (via Tailscale), niet via de Home
 
 Doe dit op elk apparaat waarop je meldingen wilt krijgen. Tailscale moet op de telefoon aan staan.
 
-## 7. Gegevens en backup
+## 8. Gegevens en backup
 
 - Alles staat in één database in de add-on (`/data/todo.db`) en gaat mee in de **Home Assistant-backups**.
   Zet je die backups naar OneDrive, dan staat je todo-lijst daar ook.
@@ -119,3 +132,4 @@ Doe dit op elk apparaat waarop je meldingen wilt krijgen. Tailscale moet op de t
 | `password` | Wachtwoord om in te loggen op telefoon/laptop. Via de HA-zijbalk is geen wachtwoord nodig. |
 | `archive_after_days` | Na hoeveel dagen afgevinkte items naar het archief gaan (standaard 7). |
 | `timezone` | Alleen nodig als de tijden van meldingen niet kloppen, bijv. `Europe/Amsterdam`. |
+| `microsoft_client_id` | Alleen nodig voor een eigen app-registratie bij Microsoft. |

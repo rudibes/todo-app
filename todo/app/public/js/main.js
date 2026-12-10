@@ -5,6 +5,7 @@ import { nextDue, firstDue, describeRule } from './repeat.js';
 import { refreshPush } from './notify.js';
 import { $, esc, short, isDesktop, INGRESS, ICON, projectIcon, toast } from './util.js';
 import { sheet, initEditor, openEditor, openProjectMenu, openMenu, isEditing } from './editor.js';
+import { loadCachedEvents, refreshEvents, eventsHtml, eventsOn } from './calendar.js';
 
 const ui = {
   route: { view: 'today', id: null },
@@ -143,9 +144,11 @@ function viewToday() {
   const suggest = all.filter(i => isOpen(i) && !inToday(i, t) && ((i.due_date && i.due_date <= soon) || (!i.due_date && i.priority === 1)))
     .sort(byPrioDate).slice(0, 20);
   let html = `<p class="date-line">${esc(longDayLabel(t))}</p>`;
+  const ev = eventsHtml(t);
+  if (ev) html += `<section class="group agenda-group"><h2 class="group-title">Agenda<span class="group-count">${eventsOn(t).length}</span></h2>${ev}</section>`;
   html += section('Achterstallig', overdue, {}, 'overdue-group');
   html += section('Vandaag', todays, { hideDate: true });
-  if (!overdue.length && !todays.length) html += empty('Niets meer voor vandaag', 'Typ hierboven iets nieuws, of kies uit de suggesties.');
+  if (!overdue.length && !todays.length && !ev) html += empty('Niets meer voor vandaag', 'Typ hierboven iets nieuws, of kies uit de suggesties.');
   if (suggest.length) {
     html += `<section class="group suggest-group">
       <button class="done-toggle" data-action="toggle-suggest">${ICON.sun}${ui.showSuggest ? 'Verberg' : 'Toon'} suggesties (${suggest.length})</button>
@@ -171,7 +174,8 @@ function viewUpcoming() {
     const d = ymd(addDays(new Date(), n));
     const items = (byDay.get(d) || []).sort(byPrio);
     const label = n < 2 ? `${dayLabel(d)} <span class="sub">${esc(longDayLabel(d))}</span>` : esc(longDayLabel(d));
-    if (items.length) html += section(label, items, { hideDate: true });
+    const ev = eventsHtml(d);
+    if (items.length || ev) html += `<section class="group"><h2 class="group-title">${label}${items.length ? `<span class="group-count">${items.length}</span>` : ''}</h2>${ev}${items.length ? list(items, { hideDate: true }) : ''}</section>`;
     else if (n < 7) html += `<section class="group empty-day"><h2 class="group-title">${label}</h2></section>`;
   }
   html += section('Later', all.filter(i => i.due_date >= horizon).sort(byDate));
@@ -669,7 +673,13 @@ window.addEventListener('hashchange', () => {
   closeQuickAdd();
   render();
   if (!data.lastSync || Date.now() - data.lastSync > 10_000) sync();
+  updateEvents();
 });
+// Agenda bijwerken (hooguit eens per 2 minuten, of meteen met force).
+async function updateEvents(force = false) {
+  if (data.status === 'auth') return;
+  if (await refreshEvents(force)) { if (!isEditing() && !sheet.open) render(); }
+}
 onChange(what => {
   if (what === 'status') renderStatus();
   else if (!isEditing()) render();
@@ -677,16 +687,17 @@ onChange(what => {
   if (data.status === 'auth') showLogin();
 });
 
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { checkDay(); sync(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { checkDay(); sync(); updateEvents(); } });
 window.addEventListener('online', () => sync());
-setInterval(() => { if (document.visibilityState === 'visible') sync(); }, 60_000);
+setInterval(() => { if (document.visibilityState === 'visible') { sync(); updateEvents(); } }, 60_000);
 function checkDay() { if (ui.day !== today()) { ui.day = today(); render(); } }
 setInterval(checkDay, 60_000);
 
-initEditor({ render, toggleDone, go, showLogin, me: () => ui.me });
+initEditor({ render, toggleDone, go, showLogin, me: () => ui.me, updateEvents });
 
 // ---------- opstarten ----------
 async function start() {
+  loadCachedEvents();
   await loadLocal();
   render();
 
@@ -699,7 +710,7 @@ async function start() {
   }
 
   await sync();
-  if (data.status !== 'auth') loadMe();
+  if (data.status !== 'auth') { loadMe(); updateEvents(true); }
 
   if ('serviceWorker' in navigator && window.isSecureContext && !INGRESS) {
     const hadController = !!navigator.serviceWorker.controller;

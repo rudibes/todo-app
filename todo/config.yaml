@@ -1,7 +1,7 @@
 name: Todo
-version: "0.3.0"
+version: "0.4.0"
 slug: todo
-description: Snelle todo's, lijstjes per project en (straks) je Outlook-agenda. Werkt offline op telefoon en laptop.
+description: Snelle todo's, lijstjes per project en je Outlook-agenda. Werkt offline op telefoon en laptop.
 url: https://github.com/rudibes/todo-app
 arch:
   - amd64
@@ -27,3 +27,4 @@ schema:
   password: password
   archive_after_days: int(1,365)
   timezone: str?
+  microsoft_client_id: str?

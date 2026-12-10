@@ -5,6 +5,8 @@ import { parseRule, ruleToString, describeRule, PRESETS, firstDue } from './repe
 import { pushState, enablePush, disablePush, testPush, getSettings, putSettings, pushSupported } from './notify.js';
 import { $, esc, short, isDesktop, INGRESS, ICON, COLORS, formatSize, toast } from './util.js';
 import { showImport } from './importui.js';
+import { showMicrosoft } from './msui.js';
+import { clearEvents } from './calendar.js';
 
 export const sheet = $('#sheet');
 let hooks = { render: () => {}, toggleDone: () => {}, go: () => {}, showLogin: () => {}, me: () => null };
@@ -485,6 +487,7 @@ export function openMenu() {
     <p class="muted">Laatst gesynchroniseerd: ${esc(last)}${data.pending ? ` · ${data.pending} wijziging(en) wachten` : ''}${data.error ? `<br>${esc(data.error)}` : ''}</p>
     <div class="menu-list">
       <button type="button" data-menu="notify">Meldingen en ochtendoverzicht</button>
+      <button type="button" data-menu="ms">Microsoft: agenda en To Do</button>
       <button type="button" data-menu="sync">Nu synchroniseren</button>
       <button type="button" data-menu="print">Deze weergave afdrukken</button>
       <button type="button" data-menu="import">Lijst importeren (uit mail of tekst)</button>
@@ -503,6 +506,7 @@ export function openMenu() {
     if (m === 'sync') { sheet.close(); await sync(); toast(data.status === 'idle' ? 'Bijgewerkt' : 'Synchroniseren lukt nu niet'); }
     if (m === 'help') showHelp();
     if (m === 'import') showImport(sheet, hooks);
+    if (m === 'ms') showMicrosoft(sheet, hooks);
     if (m === 'notify') showNotify();
     if (m === 'print') { sheet.close(); setTimeout(() => window.print(), 300); }
     if (m === 'logout') {
@@ -510,6 +514,7 @@ export function openMenu() {
       await disablePush().catch(() => {});
       sheet.close();
       await logout();
+      clearEvents();
       hooks.render();
       hooks.showLogin();
     }
@@ -525,7 +530,7 @@ async function showNotify() {
     <div class="field"><span class="label">Ochtendoverzicht</span>
       <p class="muted small">Eén melding per dag met het aantal taken voor vandaag, achterstallige taken en wat belangrijk is.</p>
       <div class="ed-row inline"><label class="checkline"><input type="checkbox" id="nt-morning-on"> Aan, om</label><input type="time" id="nt-morning" value="07:30" aria-label="Tijd ochtendoverzicht"></div></div>
-    <p class="muted small">Herinneringen stel je per taak in. Meldingen bij Outlook-afspraken volgen later.</p>
+    <p class="muted small">Herinneringen stel je per taak in. Meldingen bij Outlook-afspraken zet je aan of uit onder Menu → Microsoft.</p>
     <div class="ed-footer"><span></span><span></span><button type="submit" class="primary">Klaar</button></div>`;
   const stEl = form.querySelector('#nt-state');
   const tgl = form.querySelector('#nt-toggle');

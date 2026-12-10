@@ -452,3 +452,19 @@ body.qa-open .toast { bottom: calc(var(--safe-b) + 120px); }
 .imp-row input[type="date"] { flex: 0 0 auto !important; width: 140px; height: 34px !important; font-size: 13px; }
 .imp-dup { color: var(--orange, #e07b12); }
 .imp-sec::first-letter { text-transform: uppercase; }
+
+/* 0.4.0: agenda en Microsoft */
+.events { list-style: none; margin: 0 0 6px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.event-in { display: flex; gap: 12px; align-items: baseline; padding: 8px 12px; border-radius: 10px; background: var(--surface); border-left: 4px solid var(--accent); text-decoration: none; color: var(--text); }
+.event.free .event-in { border-left-color: var(--line); }
+.event.now .event-in { background: var(--accent-soft); }
+.event.past { opacity: .5; }
+.event-time { flex: 0 0 auto; min-width: 86px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.event-body { display: flex; flex-direction: column; min-width: 0; }
+.event-title { font-size: 15px; overflow-wrap: anywhere; }
+.event-loc { font-size: 12px; color: var(--muted); }
+.ms-list { margin: 0; padding-left: 20px; line-height: 1.6; }
+.ms-steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 12px; line-height: 1.5; }
+.ms-code { margin: 8px 0; font: 700 28px/1.2 ui-monospace, monospace; letter-spacing: 3px; user-select: all; }
+.button-link { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+.imp-row select { flex: 0 0 auto; max-width: 150px; height: 34px; font-size: 13px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }

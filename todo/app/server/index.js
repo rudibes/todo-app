@@ -7,12 +7,17 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { Store, OWNER_ID } from './db.js';
 import { loadVapid, sendPush } from './push.js';
+import { Microsoft } from './ms.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(HERE, '..', 'public');
 const VERSION = JSON.parse(fs.readFileSync(path.join(HERE, '..', 'package.json'), 'utf8')).version;
 
 // ---- configuratie ----
+// App-registratie "Todo-app" in Microsoft Entra (alleen persoonlijke accounts, openbare client).
+// Geen geheim: een client-id mag openbaar zijn. Andere registratie? Vul microsoft_client_id in bij de add-on-opties.
+const DEFAULT_MS_CLIENT_ID = 'df80e968-1f5e-4504-beee-2b791f3cc324';
+
 function loadConfig() {
   const dataDir = process.env.TODO_DATA_DIR || path.join(HERE, '..', '..', '..', 'data');
   let options = {};
@@ -25,6 +30,9 @@ function loadConfig() {
     archiveAfterDays: Number(options.archive_after_days ?? process.env.TODO_ARCHIVE_DAYS ?? 7),
     timezone: validTz(process.env.TZ) || validTz(options.timezone) || 'Europe/Amsterdam',
     exportDir: process.env.TODO_EXPORT_DIR ?? (fs.existsSync('/share') ? '/share/todo' : ''),
+    msClientId: String(options.microsoft_client_id || process.env.TODO_MS_CLIENT_ID || DEFAULT_MS_CLIENT_ID).trim(),
+    msAuthBase: process.env.TODO_MS_AUTH_BASE || undefined, // alleen voor tests
+    msGraphBase: process.env.TODO_MS_GRAPH_BASE || undefined,
   };
 }
 
@@ -41,6 +49,10 @@ fs.mkdirSync(FILES_DIR, { recursive: true });
 const vapid = loadVapid(path.join(cfg.dataDir, 'vapid.json'));
 const MAX_UPLOAD = 25 * 1024 * 1024;
 const FILE_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
+const ms = new Microsoft({
+  store, clientId: /^[0-9a-f-]{36}$/i.test(cfg.msClientId) ? cfg.msClientId : '', timezone: cfg.timezone,
+  notify: (u, m) => pushToUser(u, m), authBase: cfg.msAuthBase, graphBase: cfg.msGraphBase,
+});
 
 // Lokale datum/tijd in de tijdzone van Home Assistant.
 function localNow(d = new Date()) {
@@ -176,6 +188,7 @@ async function handleApi(req, res, url) {
       const t = String(body.morning_time || '');
       store.setSetting(user, 'morning_time', /^\d{2}:\d{2}$/.test(t) ? t : '');
     }
+    if ('event_notify' in body) store.setSetting(user, 'event_notify', body.event_notify ? '1' : '0');
     return send(res, 200, { ...defaultSettings(), ...store.getSettings(user), timezone: cfg.timezone });
   }
 
@@ -220,6 +233,37 @@ async function handleApi(req, res, url) {
     return fs.createReadStream(file).pipe(res);
   }
 
+  // ---- Microsoft ----
+  if (p === '/api/ms/status') return send(res, 200, ms.status(user));
+  if (p === '/api/ms/connect' && req.method === 'POST') return send(res, 200, await ms.startLogin(user));
+  if (p === '/api/ms/cancel' && req.method === 'POST') { ms.cancelLogin(user); return send(res, 200, { ok: true }); }
+  if (p === '/api/ms/disconnect' && req.method === 'POST') { ms.disconnect(user); return send(res, 200, { ok: true }); }
+  if (p === '/api/ms/sync' && req.method === 'POST') return send(res, 200, { events: await ms.syncCalendar(user) });
+  if (p === '/api/events' && req.method === 'GET') {
+    const from = url.searchParams.get('from') || localNow().ymd;
+    const to = url.searchParams.get('to') || from;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return send(res, 400, { error: 'Ongeldige datum' });
+    const a = store.msAccount(user);
+    return send(res, 200, { connected: !!a, synced_at: a?.cal_synced_at || null, events: a ? store.msEvents(user, from, to) : [] });
+  }
+  if (p === '/api/ms/todo/preview' && req.method === 'GET') return send(res, 200, { lists: await ms.todoPreview(user) });
+  if (p === '/api/ms/todo/import' && req.method === 'POST') {
+    const body = await readJson(req, 100_000);
+    const result = await ms.todoImport(user, { lists: Array.isArray(body.lists) ? body.lists : [], include_completed: !!body.include_completed }, {
+      sync: changes => store.sync(user, store.rev, changes),
+      saveFile: (buf, name, type) => {
+        if (buf.length > MAX_UPLOAD) throw new Error('bijlage te groot');
+        const id = crypto.randomBytes(18).toString('base64url');
+        fs.writeFileSync(path.join(FILES_DIR, id), buf);
+        const f = { id, owner_id: user, name: String(name).replace(/[\\/\0\r\n]/g, '_').slice(0, 200), type: String(type).slice(0, 100), size: buf.length };
+        store.addFile(f);
+        return { id, name: f.name, size: f.size, type: f.type };
+      },
+      newId: () => crypto.randomUUID(),
+    });
+    return send(res, 200, result);
+  }
+
   if (p === '/api/export' && req.method === 'GET') {
     const stamp = new Date().toISOString().slice(0, 10);
     return send(res, 200, store.exportAll(user), {
@@ -231,7 +275,7 @@ async function handleApi(req, res, url) {
 }
 
 function defaultSettings() {
-  return { morning_time: '07:30' };
+  return { morning_time: '07:30', event_notify: '1' };
 }
 
 async function handleUpload(req, res, user) {
@@ -361,6 +405,7 @@ function nightlyExport() {
 
 // Elke 30 seconden: herinneringen en ochtendoverzicht.
 let lastExportDay = null;
+let lastCalSync = 0;
 async function scheduler() {
   const now = Date.now();
   try {
@@ -369,6 +414,14 @@ async function scheduler() {
       if (now - r.reminder_at > 6 * 3600_000) continue; // te oud (bv. na import of lange storing)
       const when = r.due_time ? `om ${r.due_time.replace(/^0/, '')}` : '';
       await pushToUser(r.owner_id, { title: r.title, body: `Herinnering ${when}`.trim(), url: `./#/taak/${r.id}`, tag: `rem-${r.id}` });
+    }
+    await ms.eventReminders(now, uid => (store.getSettings(uid).event_notify ?? '1') !== '0');
+    if (ms.enabled && now - lastCalSync > 15 * 60_000) {
+      lastCalSync = now;
+      for (const a of store.msAccounts()) {
+        if (a.error && /opnieuw/.test(a.error)) continue; // eerst opnieuw koppelen
+        ms.syncCalendar(a.user_id).catch(e => console.error('Agenda ophalen mislukt:', e.message));
+      }
     }
     const { ymd, hm } = localNow();
     for (const uid of store.allUserIds()) {

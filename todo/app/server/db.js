@@ -92,6 +92,41 @@ const MIGRATIONS = [
     created_at INTEGER NOT NULL
   );
   `,
+  // 3: Microsoft-koppeling (agenda, To Do-import)
+  `
+  CREATE TABLE ms_accounts (
+    user_id TEXT PRIMARY KEY,
+    refresh_token TEXT NOT NULL,
+    name TEXT,
+    email TEXT,
+    connected_at INTEGER NOT NULL,
+    cal_synced_at INTEGER,
+    error TEXT
+  );
+  CREATE TABLE ms_events (
+    user_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    start_ms INTEGER NOT NULL,
+    end_ms INTEGER NOT NULL,
+    all_day INTEGER NOT NULL DEFAULT 0,
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    location TEXT,
+    show_as TEXT,
+    reminder_at INTEGER,
+    reminder_sent INTEGER NOT NULL DEFAULT 0,
+    web_link TEXT,
+    PRIMARY KEY (user_id, id, start_ms)
+  );
+  CREATE INDEX ms_events_reminder ON ms_events(reminder_at) WHERE reminder_sent = 0;
+  CREATE TABLE ms_import_map (
+    user_id TEXT NOT NULL,
+    ms_id TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    PRIMARY KEY (user_id, ms_id)
+  );
+  `,
 ];
 
 export const OWNER_ID = 'u_owner';
@@ -328,6 +363,63 @@ export class Store {
     return this.db.prepare('SELECT id FROM files WHERE created_at < ?').all(olderThan).map(r => r.id).filter(id => !used.has(id));
   }
   deleteFile(id) { this.db.prepare('DELETE FROM files WHERE id = ?').run(id); }
+
+  // ---- Microsoft-koppeling ----
+  msAccount(userId) { return this.db.prepare('SELECT * FROM ms_accounts WHERE user_id = ?').get(userId) || null; }
+  msAccounts() { return this.db.prepare('SELECT * FROM ms_accounts').all(); }
+  msSaveAccount(userId, a) {
+    this.db.prepare(`INSERT INTO ms_accounts (user_id, refresh_token, name, email, connected_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET refresh_token=excluded.refresh_token, name=excluded.name, email=excluded.email,
+        connected_at=excluded.connected_at, error=NULL`).run(userId, a.refresh_token, a.name || null, a.email || null, Date.now());
+  }
+  msUpdateToken(userId, refreshToken) {
+    this.db.prepare('UPDATE ms_accounts SET refresh_token = ?, error = NULL WHERE user_id = ?').run(refreshToken, userId);
+  }
+  msSetError(userId, error) { this.db.prepare('UPDATE ms_accounts SET error = ? WHERE user_id = ?').run(error, userId); }
+  msDeleteAccount(userId) {
+    this.db.prepare('DELETE FROM ms_accounts WHERE user_id = ?').run(userId);
+    this.db.prepare('DELETE FROM ms_events WHERE user_id = ?').run(userId);
+  }
+  // Vervangt de afspraken in [fromMs, toMs); al verstuurde meldingen blijven verstuurd.
+  msReplaceEvents(userId, fromMs, toMs, events) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const sent = new Set(this.db.prepare('SELECT id, start_ms FROM ms_events WHERE user_id = ? AND reminder_sent = 1')
+        .all(userId).map(r => `${r.id}|${r.start_ms}`));
+      this.db.prepare('DELETE FROM ms_events WHERE user_id = ? AND end_ms > ? AND start_ms < ?').run(userId, fromMs, toMs);
+      const ins = this.db.prepare(`INSERT OR REPLACE INTO ms_events (user_id, id, subject, start_ms, end_ms, all_day, start_date, end_date,
+          location, show_as, reminder_at, reminder_sent, web_link) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      for (const e of events) {
+        ins.run(userId, e.id, e.subject, e.start_ms, e.end_ms, e.all_day ? 1 : 0, e.start_date, e.end_date,
+          e.location || null, e.show_as || null, e.reminder_at ?? null, sent.has(`${e.id}|${e.start_ms}`) ? 1 : 0, e.web_link || null);
+      }
+      this.db.prepare('UPDATE ms_accounts SET cal_synced_at = ?, error = NULL WHERE user_id = ?').run(Date.now(), userId);
+      // oude afspraken opruimen
+      this.db.prepare('DELETE FROM ms_events WHERE user_id = ? AND end_ms < ?').run(userId, Date.now() - 30 * 86400_000);
+      this.db.exec('COMMIT');
+    } catch (e) { this.db.exec('ROLLBACK'); throw e; }
+  }
+  msEvents(userId, fromDate, toDate) {
+    return this.db.prepare(`SELECT id, subject, start_ms, end_ms, all_day, start_date, end_date, location, show_as, web_link
+      FROM ms_events WHERE user_id = ? AND end_date >= ? AND start_date <= ? ORDER BY all_day DESC, start_ms`)
+      .all(userId, fromDate, toDate).map(e => ({ ...e, all_day: !!e.all_day }));
+  }
+  msDueEventReminders(now = Date.now()) {
+    return this.db.prepare('SELECT * FROM ms_events WHERE reminder_sent = 0 AND reminder_at IS NOT NULL AND reminder_at <= ?').all(now);
+  }
+  msMarkEventReminder(userId, id, startMs) {
+    this.db.prepare('UPDATE ms_events SET reminder_sent = 1 WHERE user_id = ? AND id = ? AND start_ms = ?').run(userId, id, startMs);
+  }
+  msImported(userId) {
+    return new Set(this.db.prepare('SELECT ms_id FROM ms_import_map WHERE user_id = ?').all(userId).map(r => r.ms_id));
+  }
+  msMapImport(userId, pairs) {
+    const ins = this.db.prepare('INSERT OR REPLACE INTO ms_import_map (user_id, ms_id, item_id) VALUES (?, ?, ?)');
+    for (const [msId, itemId] of pairs) ins.run(userId, msId, itemId);
+  }
+  projectsOf(userId) {
+    return this.db.prepare('SELECT id, name, sort FROM projects WHERE owner_id = ? AND deleted = 0').all(userId);
+  }
 
   close() { this.db.close(); }
 }

@@ -1,5 +1,12 @@
 # Wijzigingen
 
+## 0.4.0
+- **Microsoft-koppeling** (menu ⋯ → Microsoft): inloggen met een code bij Microsoft zelf; de app kan alleen lezen.
+- **Outlook-agenda** in Vandaag en Komende, elk kwartier bijgewerkt en ook offline zichtbaar.
+- **Meldingen bij afspraken**, op het moment dat Outlook herinnert (uit te zetten).
+- **Microsoft To Do importeren**: per lijst kiezen (project of Inbox), met voorbeeld vooraf. Neemt notities,
+  datums, belangrijkheid, herhaling, herinneringen, stappen, categorieën en bijlagen mee; niets wordt dubbel geïmporteerd.
+
 ## 0.3.0
 - **Lijst importeren** (menu ⋯): plak een todo-lijst, bijvoorbeeld een mail aan jezelf.
   Dag- en maandkoppen worden datums, opsommingen taken, sub-punten stappen, en koppen als `Kopen:` projecten.
