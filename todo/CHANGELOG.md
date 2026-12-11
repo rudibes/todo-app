@@ -1,5 +1,14 @@
 # Wijzigingen
 
+## 0.5.0 — overzicht
+- **Zoekknop** (vergrootglas) bovenaan elk scherm. Vanuit een project zoek je meteen binnen dat project.
+- **Projecten verslepen** (Projecten → Volgorde en groepen), ook naar een andere groep; groepen omhoog/omlaag; Sorteer A–Z.
+- **Groepen inklappen** in Projecten en in de zijbalk (wordt onthouden).
+- **Project archiveren**: verbergt het project; terughalen onderaan bij Projecten → Gearchiveerd.
+- **Meerdere taken tegelijk**: lang indrukken (of rechtsklik / menu ⋯ → Meerdere taken selecteren), dan in één keer
+  naar vandaag, morgen, een datum, geen datum, een project, belangrijkheid, afvinken of verwijderen. Met ongedaan maken.
+- Zoekfilter **Ouder dan 3 mnd** om oude taken op te ruimen.
+
 ## 0.4.0
 - **Microsoft-koppeling** (menu ⋯ → Microsoft): inloggen met een code bij Microsoft zelf; de app kan alleen lezen.
 - **Outlook-agenda** in Vandaag en Komende, elk kwartier bijgewerkt en ook offline zichtbaar.

@@ -468,3 +468,52 @@ body.qa-open .toast { bottom: calc(var(--safe-b) + 120px); }
 .ms-code { margin: 8px 0; font: 700 28px/1.2 ui-monospace, monospace; letter-spacing: 3px; user-select: all; }
 .button-link { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
 .imp-row select { flex: 0 0 auto; max-width: 150px; height: 34px; font-size: 13px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+
+/* 0.5.0: overzicht (inklappen, volgorde, archief, selecteren, zoekknop) */
+.icon-btn svg { width: 22px; height: 22px; }
+#search-btn svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.collapse-btn { display: flex; align-items: baseline; gap: 6px; width: 100%; border: 0; background: transparent; padding: 4px 0; text-align: left; cursor: pointer; }
+.collapse-btn .chev { display: inline-block; width: 14px; color: var(--muted); transition: transform .15s; }
+.collapse-btn.shut .chev { transform: rotate(-90deg); }
+.collapse-btn .group-count { margin-left: auto; }
+.proj-tools { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 10px; }
+.primary.small { padding: 6px 14px; font-size: 13px; }
+.projects.archived .proj-row { opacity: .65; }
+.projects.reorder .proj-ghead { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; background: var(--surface-2); font-size: 13px; font-weight: 650; color: var(--muted); }
+.projects.reorder .proj-row { padding: 6px 0 6px 14px; }
+.projects.reorder .proj-row .handle { align-self: center; height: 40px; }
+.proj-drag.dragging { position: relative; z-index: 5; box-shadow: var(--shadow); background: var(--surface); }
+.ghead-btns { display: flex; gap: 2px; }
+.icon-btn.small { width: 32px; height: 32px; font-size: 16px; color: var(--text); }
+.icon-btn:disabled { opacity: .3; }
+.side-group.collapse-btn { font-size: 12px; color: var(--muted); padding: 2px 0; }
+.side-group.collapse-btn:hover { color: var(--text); }
+
+/* selecteren */
+body.selecting .fab, body.selecting .quickadd { display: none; }
+body.selecting .swipe-bg, body.selecting .handle, body.selecting .add-today { display: none; }
+body.selecting .item .row { cursor: pointer; }
+body.selecting .item .check svg { border-radius: 6px; border-color: var(--muted); background: none; stroke: transparent; }
+body.selecting .item.selected .check svg { background: var(--accent); border-color: var(--accent); stroke: #fff; }
+body.selecting .item.selected .row { background: var(--accent-soft); }
+body.selecting .item.done .title { text-decoration: line-through; }
+.selbar {
+  position: fixed; left: 0; right: 0; bottom: calc(var(--tabbar-h) + var(--safe-b)); z-index: 12;
+  background: var(--surface); border-top: 1px solid var(--line); box-shadow: 0 -4px 16px rgba(0, 0, 0, .08);
+  padding: 6px 8px 8px;
+}
+.sel-top { display: flex; align-items: center; gap: 8px; }
+.sel-count { flex: 1; font-weight: 600; font-size: 14px; }
+.sel-actions { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; padding-top: 4px; }
+.sel-actions button { flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 66px; padding: 6px 6px; border: 0; border-radius: 10px; background: var(--surface-2); font-size: 11px; color: var(--text); }
+.sel-actions button:disabled { opacity: .4; }
+.sel-actions svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+.sel-ic { font-size: 17px; line-height: 20px; height: 20px; }
+#sel-date { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+body.selecting .main-wrap { padding-bottom: calc(var(--tabbar-h) + var(--safe-b) + 140px); }
+.pick-list { max-height: 55vh; overflow-y: auto; }
+.pick-list button { display: flex; align-items: center; gap: 10px; }
+.pick-list svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; color: var(--muted); }
+@media (min-width: 900px) {
+  .selbar { left: 50%; transform: translateX(-50%); bottom: 16px; width: min(760px, calc(100vw - 300px)); border: 1px solid var(--line); border-radius: 14px; margin-left: 130px; }
+}

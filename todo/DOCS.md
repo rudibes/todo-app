@@ -81,7 +81,17 @@ Tik op een taak om te openen. Daar vind je:
 Bij een project (knop **Bewerken**): emoji, kleur, groep, sortering (bij *Handmatig* sleep je met de
 puntjes rechts), lijst dupliceren en afdrukken.
 
-## 5. Een lijst importeren (bijv. je todo-mail)
+## 5. Overzicht houden
+
+- **Zoeken**: het vergrootglas bovenaan. Vanuit een project zoek je binnen dat project.
+- **Projecten ordenen**: Projecten → **Volgorde en groepen**. Sleep aan de puntjes, ook onder een andere groepskop.
+  Groepen verplaats je met ↑ ↓, **Sorteer A–Z** zet alles per groep op alfabet. Groepskoppen klap je in met een tik.
+- **Project archiveren**: in het project → Bewerken → Project archiveren. Terughalen onderaan bij Projecten.
+- **Meerdere taken tegelijk**: houd een taak lang ingedrukt (laptop: rechtsklik), tik de andere aan en kies onderin
+  wat er moet gebeuren. **Alles** selecteert alles op het scherm.
+- **Opruimen**: Zoeken → **Ouder dan 3 mnd** of **Achterstallig**, dan alles selecteren en bijvoorbeeld afvinken of naar een datum.
+
+## 5b. Een lijst importeren (bijv. je todo-mail)
 
 Menu **⋯ → Lijst importeren**. Doe dit het liefst op de laptop: open de mail, klik in de tekst,
 **Ctrl+A**, **Ctrl+C**, en plak in het vak met **Ctrl+V**. Kies **Bekijken**.

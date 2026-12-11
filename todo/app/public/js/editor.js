@@ -422,6 +422,7 @@ export function openProjectMenu(id) {
     </div>
     <div class="field"><span class="label">Sortering</span><select name="sort_mode">${sortOpts}</select></div>
     <div class="menu-list">
+      <button type="button" data-pm="archive">${p.archived ? 'Uit het archief halen' : 'Project archiveren (verbergen)'}</button>
       <button type="button" data-pm="duplicate">Lijst dupliceren</button>
       <button type="button" data-pm="print">Lijst afdrukken</button>
       <button type="button" data-pm="delete" class="danger-text">Project verwijderen</button>
@@ -457,6 +458,13 @@ export function openProjectMenu(id) {
       await saveProject({ ...cur, deleted: true });
       sheet.close();
       hooks.go('#/projecten');
+    } else if (b.dataset.pm === 'archive') {
+      const open = items.filter(i => !i.done_at && !i.archived_at).length;
+      if (!cur.archived && open && !confirm(`"${cur.name}" archiveren?\n\nHet project verdwijnt uit de lijsten. De ${open} open taak/taken blijven bestaan (met datum zie je ze nog in Vandaag en Komende). Terughalen kan onderaan bij Projecten → Gearchiveerd.`)) return;
+      await saveProject({ ...cur, archived: !cur.archived });
+      sheet.close();
+      toast(cur.archived ? `"${cur.name}" teruggezet` : `"${cur.name}" gearchiveerd`);
+      hooks.go('#/projecten');
     } else if (b.dataset.pm === 'duplicate') {
       const copy = await saveProject({ ...newProject(`${cur.name} (kopie)`), emoji: cur.emoji, color: cur.color, group_name: cur.group_name, sort_mode: cur.sort_mode });
       const open = items.filter(i => !i.done_at && !i.archived_at);
@@ -488,6 +496,7 @@ export function openMenu() {
     <div class="menu-list">
       <button type="button" data-menu="notify">Meldingen en ochtendoverzicht</button>
       <button type="button" data-menu="ms">Microsoft: agenda en To Do</button>
+      <button type="button" data-menu="select">Meerdere taken selecteren</button>
       <button type="button" data-menu="sync">Nu synchroniseren</button>
       <button type="button" data-menu="print">Deze weergave afdrukken</button>
       <button type="button" data-menu="import">Lijst importeren (uit mail of tekst)</button>
@@ -505,6 +514,7 @@ export function openMenu() {
     const m = b.dataset.menu;
     if (m === 'sync') { sheet.close(); await sync(); toast(data.status === 'idle' ? 'Bijgewerkt' : 'Synchroniseren lukt nu niet'); }
     if (m === 'help') showHelp();
+    if (m === 'select') { sheet.close(); hooks.startSelect?.(); }
     if (m === 'import') showImport(sheet, hooks);
     if (m === 'ms') showMicrosoft(sheet, hooks);
     if (m === 'notify') showNotify();
