@@ -42,7 +42,7 @@ Tailscale maakt een privé, versleuteld netwerk tussen je apparaten. Er gaat gee
 
 ### Telefoon (Android)
 1. Installeer de **Tailscale**-app uit de Play Store en log in met hetzelfde account.
-2. Open in **Chrome** `https://todo.<jouw-tailnet>.ts.net` en log in met je wachtwoord.
+2. Open in **Chrome** `https://todo.<jouw-tailnet>.ts.net` en log in (beheerder: naam leeg laten, wachtwoord uit de add-on-instellingen).
 3. Chrome-menu **⋮ → App installeren** (of *Toevoegen aan startscherm*).
 4. Tip: houd het app-icoon ingedrukt voor de snelkoppeling **Nieuw item**.
 5. Delen vanuit een andere app (bijv. een link in Chrome) → kies **Todo** → het wordt een nieuw item.
@@ -102,6 +102,19 @@ Menu **⋯ → Lijst importeren**. Doe dit het liefst op de laptop: open de mail
 - Taken die er al in staan (zelfde titel) zijn uitgevinkt, dus je kunt dezelfde mail later nog eens plakken.
 
 Er wordt pas iets opgeslagen als je op **Importeer** tikt.
+
+## 5c. Meerdere gebruikers en gedeelde lijsten
+
+Iedereen in huis kan een eigen account krijgen met eigen taken. Lijsten (projecten) deel je met elkaar.
+Zie **[HANDLEIDING.md](HANDLEIDING.md)** voor de stappen: deel A voor jou als beheerder, deel B om door te sturen.
+
+- Beheerder: **⋯ → Gebruikers** (account aanmaken, naam, nieuw wachtwoord, verwijderen).
+  Zelf log je in met het add-on-wachtwoord; de naam mag leeg blijven.
+- Delen: project → **Bewerken → Delen met**. Gedeelde lijsten staan bij de ander onder **Gedeeld met mij** (👥).
+- In een gedeelde lijst mag iedereen taken toevoegen, wijzigen en afvinken; herinneringen gaan naar iedereen.
+  Naam, groep, sortering en delen past alleen de eigenaar aan.
+- Andere gebruikers wijzigen hun wachtwoord zelf via **⋯ → Wachtwoord wijzigen**.
+- Microsoft-koppeling, meldingen en ochtendoverzicht zijn per persoon.
 
 ## 6. Microsoft: Outlook-agenda en To Do
 

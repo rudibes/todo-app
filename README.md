@@ -21,4 +21,4 @@ Geen externe pakketten: alleen Node.js ≥ 22.13 (ingebouwde SQLite).
 2. ✅ Stappen, herhalen, herinneringen, labels, bijlagen, Mijn dag, projectgroepen, ochtendoverzicht, nachtelijke export
 3. ✅ Outlook: agenda, meldingen bij afspraken, import uit Microsoft To Do en uit een todo-mail (plakken)
 4. Delen vanuit Android (basis al aanwezig), Home Assistant-koppelingen
-5. Tweede gebruiker met gedeelde lijsten
+5. ✅ Meerdere gebruikers met gedeelde lijsten

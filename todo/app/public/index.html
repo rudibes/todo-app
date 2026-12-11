@@ -66,9 +66,11 @@
     <form id="login-form" class="login-card">
       <img src="icons/icon-192.png" alt="" width="64" height="64">
       <h2>Todo</h2>
-      <p>Log in met het wachtwoord uit de add-on-configuratie.</p>
+      <p>Log in met je naam en wachtwoord.</p>
+      <input id="login-name" type="text" autocomplete="username" autocapitalize="words" placeholder="Naam" aria-label="Naam">
       <input id="login-pw" type="password" autocomplete="current-password" placeholder="Wachtwoord" required>
       <button type="submit" class="primary">Inloggen</button>
+      <p class="muted small">Beheerder: naam mag leeg blijven.</p>
       <p id="login-error" class="error" hidden></p>
     </form>
   </div>

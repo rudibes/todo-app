@@ -1,5 +1,16 @@
 # Wijzigingen
 
+## 0.6.0 — meerdere gebruikers en gedeelde lijsten
+- **Eigen accounts** (menu ⋯ → Gebruikers, alleen voor de beheerder): aanmaken, hernoemen, nieuw wachtwoord, verwijderen.
+  Inloggen met naam en wachtwoord; de beheerder laat de naam leeg.
+- **Lijsten delen**: project → Bewerken → Delen met. Bij de ander onder **Gedeeld met mij** (👥).
+  Samen taken toevoegen, wijzigen en afvinken; herinneringen gaan naar iedereen in de lijst.
+- **Stoppen met een gedeelde lijst** (Info → Stoppen met deze gedeelde lijst) en **eigen kopie maken**.
+- **Wachtwoord wijzigen** voor andere gebruikers (⋯ → Wachtwoord wijzigen).
+- Ochtendoverzicht telt taken uit gedeelde lijsten mee.
+- Logt iemand anders in op hetzelfde apparaat, dan wordt de lokale kopie eerst gewist.
+- Nieuw: [HANDLEIDING.md](HANDLEIDING.md) met stappen voor beheerder en nieuwe gebruiker.
+
 ## 0.5.0 — overzicht
 - **Zoekknop** (vergrootglas) bovenaan elk scherm. Vanuit een project zoek je meteen binnen dat project.
 - **Projecten verslepen** (Projecten → Volgorde en groepen), ook naar een andere groep; groepen omhoog/omlaag; Sorteer A–Z.

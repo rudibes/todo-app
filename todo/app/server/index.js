@@ -144,16 +144,27 @@ async function handleApi(req, res, url) {
   if (p === '/api/login' && req.method === 'POST') {
     const ip = remoteIp(req);
     if (tooManyFailures(ip)) return send(res, 429, { error: 'Te veel pogingen. Wacht een minuut.' });
-    if (!PW_HASH) return send(res, 503, { error: 'Er is nog geen wachtwoord ingesteld. Stel het in bij de add-on-configuratie in Home Assistant.' });
     const body = await readJson(req, 10_000);
-    const given = crypto.scryptSync(String(body.password || ''), SALT, 32);
-    if (!crypto.timingSafeEqual(given, PW_HASH)) {
+    const name = String(body.name || '').trim();
+    const owner = store.getUser(OWNER_ID);
+    // Zonder naam, of met de naam van de beheerder: het wachtwoord uit de add-on-instellingen.
+    let userId = null;
+    if (!name || name.toLowerCase() === String(owner?.name || '').toLowerCase()) {
+      if (!PW_HASH) return send(res, 503, { error: 'Er is nog geen wachtwoord ingesteld. Stel het in bij de add-on-configuratie in Home Assistant.' });
+      const given = crypto.scryptSync(String(body.password || ''), SALT, 32);
+      if (crypto.timingSafeEqual(given, PW_HASH)) userId = OWNER_ID;
+    } else {
+      const u = store.getUserByName(name);
+      if (u && u.pw_hash && checkPassword(String(body.password || ''), u)) userId = u.id;
+      else crypto.scryptSync('x', SALT, 32); // zelfde tijd als een echte poging
+    }
+    if (!userId) {
       noteFailure(ip);
-      return send(res, 401, { error: 'Onjuist wachtwoord.' });
+      return send(res, 401, { error: name ? 'Naam of wachtwoord klopt niet.' : 'Onjuist wachtwoord.' });
     }
     failures.delete(ip);
     const token = crypto.randomBytes(32).toString('base64url');
-    store.createSession(sha256(token), OWNER_ID, req.headers['user-agent']);
+    store.createSession(sha256(token), userId, req.headers['user-agent']);
     const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
     return send(res, 200, { ok: true }, {
       'Set-Cookie': `todo_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${400 * 86400}${secure}`,
@@ -163,7 +174,88 @@ async function handleApi(req, res, url) {
   const user = authUser(req);
   if (!user) return send(res, 401, { error: 'Niet ingelogd.' });
 
-  if (p === '/api/me') return send(res, 200, { user, version: VERSION, ingress: isIngress(req) });
+  if (p === '/api/me') {
+    const u = store.getUser(user);
+    return send(res, 200, { user, name: u?.name || '', admin: user === OWNER_ID, version: VERSION, ingress: isIngress(req) });
+  }
+
+  // ---- gebruikers ----
+  // Iedereen: de andere gebruikers (voor delen).
+  if (p === '/api/people' && req.method === 'GET') {
+    return send(res, 200, { me: user, people: store.listUsers().map(u => ({ id: u.id, name: u.name })) });
+  }
+  // Eigen wachtwoord wijzigen (niet voor de beheerder: dat staat in de add-on-instellingen).
+  if (p === '/api/me/password' && req.method === 'POST') {
+    if (user === OWNER_ID) return send(res, 400, { error: 'Het wachtwoord van de beheerder wijzig je in de add-on-instellingen in Home Assistant.' });
+    const body = await readJson(req, 10_000);
+    const u = store.getUser(user);
+    if (!checkPassword(String(body.old || ''), u)) return send(res, 400, { error: 'Huidig wachtwoord klopt niet.' });
+    const err = passwordProblem(body.new);
+    if (err) return send(res, 400, { error: err });
+    store.updateUser(user, hashPassword(String(body.new)));
+    store.deleteSessionsOf(user, sha256(parseCookies(req).todo_session || ''));
+    return send(res, 200, { ok: true });
+  }
+  if (p.startsWith('/api/users')) {
+    if (user !== OWNER_ID) return send(res, 403, { error: 'Alleen de beheerder kan gebruikers beheren.' });
+    if (p === '/api/users' && req.method === 'GET') return send(res, 200, { users: store.listUsers() });
+    if (p === '/api/users' && req.method === 'POST') {
+      const body = await readJson(req, 10_000);
+      const name = cleanName(body.name);
+      if (!name) return send(res, 400, { error: 'Vul een naam in.' });
+      if (store.getUserByName(name)) return send(res, 400, { error: 'Die naam bestaat al.' });
+      const err = passwordProblem(body.password);
+      if (err) return send(res, 400, { error: err });
+      const id = 'u_' + crypto.randomBytes(6).toString('hex');
+      store.createUser({ id, name, ...hashPassword(String(body.password)) });
+      return send(res, 200, { id, name });
+    }
+    const um = p.match(/^\/api\/users\/(u_[A-Za-z0-9_]+)$/);
+    if (um && req.method === 'PUT') {
+      const u = store.getUser(um[1]);
+      if (!u) return send(res, 404, { error: 'Onbekende gebruiker' });
+      const body = await readJson(req, 10_000);
+      if (body.name != null) {
+        const name = cleanName(body.name);
+        if (!name) return send(res, 400, { error: 'Vul een naam in.' });
+        const other = store.getUserByName(name);
+        if (other && other.id !== u.id) return send(res, 400, { error: 'Die naam bestaat al.' });
+        store.updateUser(u.id, { name });
+      }
+      if (body.password) {
+        if (u.id === OWNER_ID) return send(res, 400, { error: 'Het wachtwoord van de beheerder staat in de add-on-instellingen.' });
+        const err = passwordProblem(body.password);
+        if (err) return send(res, 400, { error: err });
+        store.updateUser(u.id, hashPassword(String(body.password)));
+        store.deleteSessionsOf(u.id);
+      }
+      return send(res, 200, { ok: true });
+    }
+    if (um && req.method === 'DELETE') {
+      if (um[1] === OWNER_ID) return send(res, 400, { error: 'De beheerder kan niet worden verwijderd.' });
+      if (!store.getUser(um[1])) return send(res, 404, { error: 'Onbekende gebruiker' });
+      ms.disconnect(um[1]);
+      store.deleteUser(um[1]);
+      return send(res, 200, { ok: true });
+    }
+    return send(res, 404, { error: 'Onbekend' });
+  }
+
+  // ---- delen ----
+  const sm = p.match(/^\/api\/projects\/([A-Za-z0-9_-]{6,64})\/members$/);
+  if (sm) {
+    const pr = store.getProject(sm[1]);
+    if (!pr || pr.deleted || !store.canUseProject(user, pr)) return send(res, 404, { error: 'Project niet gevonden (is het al gesynchroniseerd?)' });
+    if (req.method === 'GET') return send(res, 200, { owner: pr.owner_id, members: store.projectMembers(pr.id) });
+    if (req.method === 'POST') {
+      const body = await readJson(req, 10_000);
+      const target = String(body.user || '');
+      if (pr.owner_id !== user && target !== user) return send(res, 403, { error: 'Alleen de eigenaar kan delen.' });
+      if (!store.getUser(target) || target === pr.owner_id) return send(res, 400, { error: 'Onbekende gebruiker' });
+      store.setShare(pr.id, target, !!body.on);
+      return send(res, 200, { owner: pr.owner_id, members: store.projectMembers(pr.id) });
+    }
+  }
 
   if (p === '/api/logout' && req.method === 'POST') {
     const token = parseCookies(req).todo_session;
@@ -273,6 +365,24 @@ async function handleApi(req, res, url) {
 
   return send(res, 404, { error: 'Onbekend' });
 }
+
+// ---- wachtwoorden van extra gebruikers ----
+function hashPassword(pw) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  return { pw_salt: salt, pw_hash: crypto.scryptSync(pw, salt, 32).toString('hex') };
+}
+function checkPassword(pw, u) {
+  if (!u?.pw_hash || !u.pw_salt) return false;
+  const a = crypto.scryptSync(pw, u.pw_salt, 32);
+  const b = Buffer.from(u.pw_hash, 'hex');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+function passwordProblem(pw) {
+  if (typeof pw !== 'string' || pw.length < 8) return 'Kies een wachtwoord van minstens 8 tekens.';
+  if (pw.length > 200) return 'Wachtwoord is te lang.';
+  return null;
+}
+const cleanName = n => String(n || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 40);
 
 function defaultSettings() {
   return { morning_time: '07:30', event_notify: '1' };
@@ -388,7 +498,7 @@ function nightlyExport() {
     fs.mkdirSync(cfg.exportDir, { recursive: true });
     const { ymd } = localNow();
     for (const uid of store.allUserIds()) {
-      const file = path.join(cfg.exportDir, `todo-${uid === OWNER_ID ? 'export' : uid}-${ymd}.json`);
+      const file = path.join(cfg.exportDir, `todo-${uid === OWNER_ID ? 'export' : uid.replace(/[^A-Za-z0-9_]/g, '')}-${ymd}.json`);
       fs.writeFileSync(file, JSON.stringify(store.exportAll(uid), null, 1));
     }
     const files = fs.readdirSync(cfg.exportDir).filter(f => /^todo-.*\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort();
@@ -413,7 +523,9 @@ async function scheduler() {
       store.markReminderSent(r.id, now);
       if (now - r.reminder_at > 6 * 3600_000) continue; // te oud (bv. na import of lange storing)
       const when = r.due_time ? `om ${r.due_time.replace(/^0/, '')}` : '';
-      await pushToUser(r.owner_id, { title: r.title, body: `Herinnering ${when}`.trim(), url: `./#/taak/${r.id}`, tag: `rem-${r.id}` });
+      for (const u of store.itemAudience(r)) {
+        await pushToUser(u, { title: r.title, body: `Herinnering ${when}`.trim(), url: `./#/taak/${r.id}`, tag: `rem-${r.id}` });
+      }
     }
     await ms.eventReminders(now, uid => (store.getSettings(uid).event_notify ?? '1') !== '0');
     if (ms.enabled && now - lastCalSync > 15 * 60_000) {

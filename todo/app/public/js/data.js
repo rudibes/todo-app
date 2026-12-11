@@ -63,6 +63,8 @@ export const data = {
   status: 'idle', // idle | syncing | offline | error | auth
   lastSync: null,
   error: null,
+  me: null,      // eigen gebruikers-id (van de server)
+  people: [],    // alle gebruikers: [{id, name}]
 };
 
 const listeners = new Set();
@@ -70,7 +72,10 @@ export const onChange = fn => listeners.add(fn);
 const emit = what => listeners.forEach(fn => fn(what));
 
 export async function loadLocal() {
-  const [items, projects, outbox, lastSync] = await Promise.all([getAll('items'), getAll('projects'), getAll('outbox'), getMeta('lastSync')]);
+  const [items, projects, outbox, lastSync, me, people] = await Promise.all([getAll('items'), getAll('projects'), getAll('outbox'),
+    getMeta('lastSync'), getMeta('me'), getMeta('people', [])]);
+  data.me = me;
+  data.people = people;
   data.items = new Map(items.map(i => [i.id, i]));
   data.projects = new Map(projects.map(p => [p.id, p]));
   data.pending = outbox.length;
@@ -188,6 +193,16 @@ async function doSync() {
   }
   const body = await res.json();
 
+  // Op dit apparaat is iemand anders ingelogd dan de vorige keer: lokale kopie weggooien en opnieuw ophalen.
+  const prevMe = await getMeta('me');
+  if (body.me && prevMe && body.me !== prevMe) {
+    await wipeLocal();
+    await setMeta('me', body.me);
+    data.me = body.me;
+    again = true;
+    return false;
+  }
+
   // Verstuurde outbox-regels opruimen (alleen als ze sindsdien niet opnieuw gewijzigd zijn).
   await tx(['outbox'], 'readwrite', ob => {
     for (const o of outbox) {
@@ -217,27 +232,65 @@ async function doSync() {
   });
   const items = applyRows(body.items || [], data.items, 'item');
   const projects = applyRows(body.projects || [], data.projects, 'project');
+
+  // Niet meer gedeeld (of gebruiker verwijderd): wat je niet meer mag zien, lokaal opruimen.
+  const dropItems = [], dropProjects = [];
+  if (Array.isArray(body.access)) {
+    const access = new Set(body.access);
+    for (const p of data.projects.values()) {
+      if (!access.has(p.id) && !p.deleted && !stillPending.has('project:' + p.id) && p.owner_id) dropProjects.push(p.id);
+    }
+    for (const i of data.items.values()) {
+      if (stillPending.has('item:' + i.id) || !i.owner_id) continue;
+      const ok = i.project_id ? access.has(i.project_id) || (i.owner_id === body.me && !data.projects.has(i.project_id)) : i.owner_id === body.me;
+      if (!ok) dropItems.push(i.id);
+    }
+    for (const id of dropProjects) data.projects.delete(id);
+    for (const id of dropItems) data.items.delete(id);
+  }
+  if (body.me) data.me = body.me;
+  if (body.people) data.people = body.people;
+
   await tx(['items', 'projects', 'meta'], 'readwrite', (is, ps, meta) => {
     for (const i of items) is.put(i);
     for (const p of projects) ps.put(p);
+    for (const id of dropItems) is.delete(id);
+    for (const id of dropProjects) ps.delete(id);
     meta.put({ k: 'since', v: body.rev });
     meta.put({ k: 'lastSync', v: Date.now() });
+    if (body.me) meta.put({ k: 'me', v: body.me });
+    if (body.people) meta.put({ k: 'people', v: body.people });
   });
 
   data.pending = await countOutbox();
   data.lastSync = Date.now();
   data.status = 'idle';
   data.error = null;
-  emit(items.length || projects.length ? 'remote' : 'status');
+  emit(items.length || projects.length || dropItems.length || dropProjects.length ? 'remote' : 'status');
   return true;
 }
 
-export async function login(password) {
+async function wipeLocal() {
+  await tx(['items', 'projects', 'outbox', 'meta'], 'readwrite', (a, b, c, d) => { a.clear(); b.clear(); c.clear(); d.clear(); });
+  data.items.clear();
+  data.projects.clear();
+  data.pending = 0;
+  data.me = null;
+  data.people = [];
+  emit('remote');
+}
+
+// Naam van een gebruiker (voor "gedeeld door").
+export const personName = id => (data.people.find(p => p.id === id) || {}).name || 'iemand';
+// Project van een ander (met mij gedeeld)?
+export const isForeign = p => !!(p && p.owner_id && data.me && p.owner_id !== data.me);
+
+export async function login(name, password) {
   const res = await fetch('api/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'same-origin',
-    body: JSON.stringify({ password }),
+    body: JSON.stringify({ name, password }),
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body.error || 'Inloggen mislukt');
@@ -246,8 +299,5 @@ export async function login(password) {
 
 export async function logout() {
   await fetch('api/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
-  await tx(['items', 'projects', 'outbox', 'meta'], 'readwrite', (a, b, c, d) => { a.clear(); b.clear(); c.clear(); d.clear(); });
-  data.items.clear();
-  data.projects.clear();
-  data.pending = 0;
+  await wipeLocal();
 }

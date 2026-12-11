@@ -1,4 +1,4 @@
-import { data, loadLocal, saveItem, saveProject, saveMany, newItem, newProject, uid, sync, onChange, login } from './data.js';
+import { data, loadLocal, saveItem, saveProject, saveMany, newItem, newProject, uid, sync, onChange, login, isForeign, personName } from './data.js';
 import { parseQuick, normalize } from './parse.js';
 import { today, ymd, addDays, parseYmd, mondayOf, dayLabel, longDayLabel, formatTime, pad } from './dates.js';
 import { nextDue, firstDue, describeRule } from './repeat.js';
@@ -61,15 +61,24 @@ function counts() {
   return { todayN, inboxN, perProject };
 }
 
+const SHARED_GROUP = 'Gedeeld met mij';
+const sharedMark = p => (isForeign(p) || (p.members || []).length) ? `<span class="shared-mark" title="${esc(sharedLabel(p))}">👥</span>` : '';
+const sharedLabel = p => isForeign(p) ? `Gedeeld door ${personName(p.owner_id)}` : `Gedeeld met ${(p.members || []).map(personName).join(', ')}`;
+
 // Projecten gegroepeerd: eerst zonder groep, dan de groepen in de volgorde van hun eerste project.
-function groupedProjects() {
+// Lijsten die iemand anders met mij deelt staan apart onderaan (die volgorde bepaalt de eigenaar).
+function groupedProjects({ withShared = true } = {}) {
   const groups = new Map([['', []]]);
+  const shared = [];
   for (const p of projectsSorted()) {
+    if (isForeign(p)) { shared.push(p); continue; }
     const g = p.group_name || '';
     if (!groups.has(g)) groups.set(g, []);
     groups.get(g).push(p);
   }
-  return [...groups.entries()].filter(([, ps]) => ps.length).sort(([a], [b]) => (a === '' ? -1 : b === '' ? 1 : 0));
+  const out = [...groups.entries()].filter(([, ps]) => ps.length).sort(([a], [b]) => (a === '' ? -1 : b === '' ? 1 : 0));
+  if (withShared && shared.length) out.push([SHARED_GROUP, shared.sort((a, b) => a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' }))]);
+  return out;
 }
 
 // Ingeklapte groepen (per apparaat onthouden).
@@ -203,9 +212,9 @@ function viewInbox() {
 function viewProjects() {
   const { perProject } = counts();
   const groups = groupedProjects();
-  if (ui.projReorder) return viewProjectsReorder(groups, perProject);
+  if (ui.projReorder) return viewProjectsReorder(groupedProjects({ withShared: false }), perProject);
   const row = p => `<li><a class="proj-row" href="#/project/${esc(p.id)}">
-      <span class="proj-icon">${projectIcon(p)}</span><span class="proj-name">${esc(p.name)}</span>
+      <span class="proj-icon">${projectIcon(p)}</span><span class="proj-name">${esc(p.name)}${sharedMark(p)}</span>
       <span class="proj-count">${perProject.get(p.id) || ''}</span></a></li>`;
   const html = groups.map(([g, ps]) => {
     if (!g) return `<ul class="projects">${ps.map(row).join('')}</ul>`;
@@ -237,13 +246,14 @@ function viewProjectsReorder(groups, perProject) {
       <button type="button" class="icon-btn small" data-action="group-down" data-group="${esc(g)}" aria-label="Groep ${esc(g)} omlaag"${gi === groups.length - 1 ? ' disabled' : ''}>↓</button></span></li>`
       : '<li class="proj-ghead" data-group=""><span>Zonder groep</span></li>'}
     ${ps.map(p => `<li class="proj-drag" data-id="${esc(p.id)}"><span class="proj-row">
-      <span class="proj-icon">${projectIcon(p)}</span><span class="proj-name">${esc(p.name)}</span>
+      <span class="proj-icon">${projectIcon(p)}</span><span class="proj-name">${esc(p.name)}${sharedMark(p)}</span>
       <span class="proj-count">${perProject.get(p.id) || ''}</span>
       <button type="button" class="handle" aria-label="${esc(p.name)} verslepen" tabindex="-1">${ICON.handle}</button></span></li>`).join('')}`).join('');
   return `<div class="proj-tools">
       <button type="button" class="primary small" data-action="proj-reorder">Klaar</button>
       <button type="button" class="secondary small" data-action="proj-az">Sorteer A–Z</button>
     </div>
+    ${groupedProjects().some(([g]) => g === SHARED_GROUP) ? '<p class="hint">Lijsten die met je gedeeld zijn, staan hier niet: die volgorde bepaalt de eigenaar.</p>' : ''}
     <p class="hint">Sleep aan de puntjes. Sleep je een project onder een andere groepskop, dan komt het in die groep. Een nieuwe groep maak je via <b>Bewerken</b> in het project.</p>
     <ul class="projects reorder" data-drag="project">${groups.some(([g]) => !g) ? '' : '<li class="proj-ghead" data-group=""><span>Zonder groep</span></li>'}${rows}</ul>`;
 }
@@ -258,10 +268,10 @@ async function saveProjectOrder(order) {
     if (p.sort !== k + 1 || (p.group_name || null) !== g) await saveProject({ ...p, sort: k + 1, group_name: g });
   }
 }
-const currentOrder = () => groupedProjects().flatMap(([g, ps]) => ps.map(p => ({ id: p.id, group: g })));
+const currentOrder = () => groupedProjects({ withShared: false }).flatMap(([g, ps]) => ps.map(p => ({ id: p.id, group: g })));
 
 async function moveGroup(g, dir) {
-  const groups = groupedProjects();
+  const groups = groupedProjects({ withShared: false });
   const i = groups.findIndex(([x]) => x === g);
   const j = i + dir;
   if (i < 0 || j < 0 || j >= groups.length || !groups[j][0]) return;
@@ -271,7 +281,7 @@ async function moveGroup(g, dir) {
 }
 
 async function sortProjectsAZ() {
-  const groups = groupedProjects();
+  const groups = groupedProjects({ withShared: false });
   await saveProjectOrder(groups.flatMap(([g, ps]) => [...ps].sort((a, b) => a.name.localeCompare(b.name, 'nl', { sensitivity: 'base' })).map(p => ({ id: p.id, group: g }))));
   render();
   toast('Projecten op alfabet gezet (per groep)');
@@ -285,10 +295,12 @@ function viewProject(id) {
   const open = items.filter(isOpen).sort(SORTERS[mode] || byPrioDate);
   const done = items.filter(i => i.done_at && !i.archived_at);
   const modeLabel = { prio: 'belangrijkheid', date: 'datum', manual: 'handmatig', alpha: 'alfabet', created: 'nieuwste eerst' }[mode];
+  const head = sharedMark(p) ? `<span class="muted small">👥 ${esc(sharedLabel(p))}</span>`
+    : p.group_name ? `<span class="muted small">${esc(p.group_name)}</span>` : '<span></span>';
   return `<div class="proj-head">
-      ${p.group_name ? `<span class="muted small">${esc(p.group_name)}</span>` : '<span></span>'}
+      ${head}
       <span class="proj-actions"><span class="muted small">Sortering: ${modeLabel}</span>
-      <button class="secondary small" data-action="project-menu" data-id="${esc(id)}">Bewerken</button></span>
+      <button class="secondary small" data-action="project-menu" data-id="${esc(id)}">${isForeign(p) ? 'Info' : 'Bewerken'}</button></span>
     </div>
     ${open.length ? list(open, { hideProject: true, drag: mode === 'manual' }) : empty('Lijst is leeg', `Typ hierboven om iets aan <b>${esc(p.name)}</b> toe te voegen.`)}
     ${doneSection(done, { hideProject: true })}`;
@@ -683,14 +695,14 @@ function showLogin() {
   const el = $('#login');
   if (!el.hidden) return;
   el.hidden = false;
-  $('#login-pw').focus();
+  ($('#login-name').value ? $('#login-pw') : $('#login-name')).focus();
 }
 $('#login-form').addEventListener('submit', async e => {
   e.preventDefault();
   const err = $('#login-error');
   err.hidden = true;
   try {
-    await login($('#login-pw').value);
+    await login($('#login-name').value.trim(), $('#login-pw').value);
     $('#login').hidden = true;
     $('#login-pw').value = '';
     await sync();

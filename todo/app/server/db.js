@@ -127,6 +127,14 @@ const MIGRATIONS = [
     PRIMARY KEY (user_id, ms_id)
   );
   `,
+  // 4: meerdere gebruikers
+  `
+  ALTER TABLE users ADD COLUMN pw_hash TEXT;
+  ALTER TABLE users ADD COLUMN pw_salt TEXT;
+  ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'member';
+  UPDATE users SET role = 'admin' WHERE id = 'u_owner';
+  CREATE INDEX project_members_user ON project_members(user_id);
+  `,
 ];
 
 export const OWNER_ID = 'u_owner';
@@ -160,6 +168,7 @@ export class Store {
   ensureOwner() {
     this.db.prepare('INSERT OR IGNORE INTO users (id, name, created_at) VALUES (?, ?, ?)')
       .run(OWNER_ID, 'ik', Date.now());
+    this.db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(OWNER_ID);
   }
 
   nextRev() { return ++this.rev; }
@@ -181,9 +190,77 @@ export class Store {
     this.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
   }
 
+  // ---- gebruikers ----
+  listUsers() { return this.db.prepare('SELECT id, name, role, created_at, pw_hash IS NOT NULL AS has_pw FROM users ORDER BY created_at').all(); }
+  getUser(id) { return this.db.prepare('SELECT * FROM users WHERE id = ?').get(id) || null; }
+  getUserByName(name) { return this.db.prepare('SELECT * FROM users WHERE name = ? COLLATE NOCASE').get(String(name).trim()) || null; }
+  createUser(u) {
+    this.db.prepare('INSERT INTO users (id, name, created_at, pw_hash, pw_salt, role) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(u.id, u.name, Date.now(), u.pw_hash, u.pw_salt, u.role || 'member');
+  }
+  updateUser(id, f) {
+    if (f.name != null) this.db.prepare('UPDATE users SET name = ? WHERE id = ?').run(f.name, id);
+    if (f.pw_hash) this.db.prepare('UPDATE users SET pw_hash = ?, pw_salt = ? WHERE id = ?').run(f.pw_hash, f.pw_salt, id);
+  }
+  deleteSessionsOf(userId, exceptHash = '') {
+    this.db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').run(userId, exceptHash);
+  }
+  // Gebruiker en al zijn gegevens weg; zijn gedeelde lijsten verdwijnen ook bij de anderen.
+  deleteUser(id) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const now = Date.now();
+      for (const r of this.db.prepare('SELECT id FROM projects WHERE owner_id = ? AND deleted = 0').all(id)) {
+        this.db.prepare('UPDATE projects SET deleted = 1, updated_at = ?, rev = ? WHERE id = ?').run(now, this.nextRev(), r.id);
+      }
+      for (const r of this.db.prepare('SELECT id FROM items WHERE owner_id = ? AND deleted = 0').all(id)) {
+        this.db.prepare('UPDATE items SET deleted = 1, updated_at = ?, rev = ? WHERE id = ?').run(now, this.nextRev(), r.id);
+      }
+      for (const t of ['sessions', 'push_subs', 'user_settings', 'ms_accounts', 'ms_events', 'ms_import_map', 'project_members']) {
+        this.db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(id);
+      }
+      this.db.prepare('DELETE FROM users WHERE id = ?').run(id);
+      this.db.exec('COMMIT');
+    } catch (e) { this.db.exec('ROLLBACK'); throw e; }
+  }
+
+  // ---- delen ----
+  projectMembers(projectId) {
+    return this.db.prepare('SELECT user_id FROM project_members WHERE project_id = ?').all(projectId).map(r => r.user_id);
+  }
+  accessibleProjectIds(userId) {
+    return this.db.prepare(`SELECT id FROM projects WHERE deleted = 0 AND (owner_id = ?
+      OR id IN (SELECT project_id FROM project_members WHERE user_id = ?))`).all(userId, userId).map(r => r.id);
+  }
+  // Iemand toevoegen/verwijderen; project en items krijgen een nieuwe rev zodat de ander ze (opnieuw) ontvangt.
+  setShare(projectId, userId, on) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (on) this.db.prepare('INSERT OR IGNORE INTO project_members (project_id, user_id, role) VALUES (?, ?, ?)').run(projectId, userId, 'member');
+      else this.db.prepare('DELETE FROM project_members WHERE project_id = ? AND user_id = ?').run(projectId, userId);
+      this.db.prepare('UPDATE projects SET rev = ? WHERE id = ?').run(this.nextRev(), projectId);
+      for (const r of this.db.prepare('SELECT id FROM items WHERE project_id = ?').all(projectId)) {
+        this.db.prepare('UPDATE items SET rev = ? WHERE id = ?').run(this.nextRev(), r.id);
+      }
+      this.db.exec('COMMIT');
+    } catch (e) { this.db.exec('ROLLBACK'); throw e; }
+  }
+  getProject(id) { return this.db.prepare('SELECT * FROM projects WHERE id = ?').get(id) || null; }
+  // Voor herinneringen in gedeelde lijsten: eigenaar en leden.
+  itemAudience(item) {
+    const set = new Set([item.owner_id]);
+    if (item.project_id) for (const u of this.projectMembers(item.project_id)) set.add(u);
+    return [...set];
+  }
+
   // ---- rechten ----
+  // Projecten (naam, groep, delen) wijzigt alleen de eigenaar.
   canWriteProject(userId, projectRow) {
     if (!projectRow) return true;
+    return projectRow.owner_id === userId;
+  }
+  canUseProject(userId, projectRow) {
+    if (!projectRow) return false;
     if (projectRow.owner_id === userId) return true;
     return !!this.db.prepare('SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?').get(projectRow.id, userId);
   }
@@ -205,7 +282,7 @@ export class Store {
         const p = validateProject(raw);
         if (!p) { rejected++; continue; }
         const ex = this.db.prepare('SELECT * FROM projects WHERE id = ?').get(p.id);
-        if (ex && !this.canWriteProject(userId, ex)) { rejected++; continue; }
+        if (ex && !this.canWriteProject(userId, ex)) { rejected++; forcedProjects.add(p.id); continue; }
         if (ex && ex.updated_at > p.updated_at) { forcedProjects.add(p.id); continue; }
         keepMissing(p, raw, ex, ['group_name', 'emoji', 'sort_mode', 'color']);
         this.db.prepare(`INSERT INTO projects (id, owner_id, name, color, sort, archived, created_at, updated_at, deleted,
@@ -225,17 +302,24 @@ export class Store {
         const ex = this.db.prepare('SELECT * FROM items WHERE id = ?').get(it.id);
         if (ex && !this.canWriteItem(userId, ex)) { rejected++; continue; }
         if (ex && ex.updated_at > it.updated_at) { forcedItems.add(it.id); continue; }
+        // Items horen bij de eigenaar van hun project (zo ziet iedereen in een gedeelde lijst ze); zonder project bij wie het wijzigt.
+        let owner = ex ? ex.owner_id : userId;
+        if (it.project_id) {
+          const pr = this.getProject(it.project_id);
+          if (pr && !this.canUseProject(userId, pr)) { rejected++; if (ex) forcedItems.add(it.id); continue; }
+          if (pr) owner = pr.owner_id;
+        } else if (!ex || ex.project_id) owner = userId;
         // Oudere app-versies kennen nieuwe velden niet: dan de bestaande waarde houden.
         keepMissing(it, raw, ex, ['steps', 'labels', 'reminder_at', 'my_day', 'attachments', 'repeat'], true);
         this.db.prepare(`INSERT INTO items (id, owner_id, project_id, title, notes, due_date, due_time, priority, repeat, sort,
             done_at, archived_at, created_at, updated_at, deleted, steps, labels, reminder_at, my_day, attachments, rev)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id, title=excluded.title, notes=excluded.notes,
+          ON CONFLICT(id) DO UPDATE SET owner_id=excluded.owner_id, project_id=excluded.project_id, title=excluded.title, notes=excluded.notes,
             due_date=excluded.due_date, due_time=excluded.due_time, priority=excluded.priority, repeat=excluded.repeat,
             sort=excluded.sort, done_at=excluded.done_at, archived_at=excluded.archived_at,
             updated_at=excluded.updated_at, deleted=excluded.deleted, steps=excluded.steps, labels=excluded.labels,
             reminder_at=excluded.reminder_at, my_day=excluded.my_day, attachments=excluded.attachments, rev=excluded.rev`)
-          .run(it.id, ex ? ex.owner_id : userId, it.project_id, it.title, it.notes, it.due_date, it.due_time,
+          .run(it.id, owner, it.project_id, it.title, it.notes, it.due_date, it.due_time,
             it.priority, it.repeat, it.sort, it.done_at, it.archived_at,
             ex ? ex.created_at : it.created_at, it.updated_at, it.deleted ? 1 : 0,
             it.steps, it.labels, it.reminder_at, it.my_day, it.attachments, this.nextRev());
@@ -261,10 +345,13 @@ export class Store {
 
     return {
       rev: this.rev,
+      me: userId,
+      access: this.accessibleProjectIds(userId),
       reset,
       accepted,
       rejected,
-      projects: projects.map(outProject),
+      people: this.db.prepare('SELECT id, name FROM users ORDER BY created_at').all(),
+      projects: projects.map(r => ({ ...outProject(r), members: this.projectMembers(r.id) })),
       items: items.map(outItem),
     };
   }
@@ -311,7 +398,7 @@ export class Store {
 
   // Herinneringen die nu verstuurd moeten worden.
   dueReminders(now = Date.now()) {
-    return this.db.prepare(`SELECT id, owner_id, title, reminder_at, due_date, due_time FROM items
+    return this.db.prepare(`SELECT id, owner_id, project_id, title, reminder_at, due_date, due_time FROM items
       WHERE reminder_at IS NOT NULL AND reminder_at <= ? AND deleted = 0 AND done_at IS NULL AND archived_at IS NULL
         AND (reminder_sent_at IS NULL OR reminder_sent_at < reminder_at)`).all(now);
   }
@@ -322,9 +409,10 @@ export class Store {
   // Gegevens voor het ochtendoverzicht.
   daySummary(userId, todayYmd) {
     const open = this.db.prepare(`SELECT title, priority, due_date, due_time, my_day FROM items
-      WHERE owner_id = ? AND deleted = 0 AND done_at IS NULL AND archived_at IS NULL
+      WHERE (owner_id = ? OR project_id IN (SELECT project_id FROM project_members WHERE user_id = ?))
+        AND deleted = 0 AND done_at IS NULL AND archived_at IS NULL
         AND ((due_date IS NOT NULL AND due_date <= ?) OR my_day = ?)
-      ORDER BY priority, due_time`).all(userId, todayYmd, todayYmd);
+      ORDER BY priority, due_time`).all(userId, userId, todayYmd, todayYmd);
     const overdue = open.filter(i => i.due_date && i.due_date < todayYmd).length;
     return { total: open.length, overdue, high: open.filter(i => i.priority === 1).map(i => i.title), items: open };
   }
@@ -350,8 +438,8 @@ export class Store {
     if (!file) return false;
     if (file.owner_id === userId) return true;
     // Gedeelde lijst: bijlage hoort bij een item dat de gebruiker mag zien.
-    const rows = this.db.prepare(`SELECT 1 FROM items WHERE attachments LIKE ? AND project_id IN
-      (SELECT project_id FROM project_members WHERE user_id = ?) LIMIT 1`).get(`%"${file.id}"%`, userId);
+    const rows = this.db.prepare(`SELECT 1 FROM items WHERE attachments LIKE ? AND (owner_id = ? OR project_id IN
+      (SELECT project_id FROM project_members WHERE user_id = ?)) LIMIT 1`).get(`%"${file.id}"%`, userId, userId);
     return !!rows;
   }
   // Bestanden waar geen enkel item (meer) naar verwijst.

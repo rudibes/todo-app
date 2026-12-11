@@ -1,5 +1,6 @@
 // Bewerkvensters: taak, project, menu, meldingen.
-import { data, saveItem, saveProject, newItem, newProject, uid, sync, logout } from './data.js';
+import { data, saveItem, saveProject, newItem, newProject, uid, sync, logout, isForeign, personName } from './data.js';
+import { shareHtml, toggleShare, leaveShared, showUsers, showPassword } from './users.js';
 import { today, ymd, addDays, mondayOf, parseYmd, dayLabel, pad } from './dates.js';
 import { parseRule, ruleToString, describeRule, PRESETS, firstDue } from './repeat.js';
 import { pushState, enablePush, disablePush, testPush, getSettings, putSettings, pushSupported } from './notify.js';
@@ -401,10 +402,55 @@ sheet.addEventListener('close', async () => {
 });
 
 // ================= project =================
+// Lijst die iemand anders met mij deelt: alleen dupliceren, afdrukken of ermee stoppen.
+function openForeignProjectMenu(p) {
+  sheet.innerHTML = `<form class="editor" method="dialog">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <h2>${esc(p.emoji ? p.emoji + ' ' : '')}${esc(p.name)}</h2>
+    <p class="muted">👥 Gedeeld door ${esc(personName(p.owner_id))}. Je kunt taken toevoegen, wijzigen en afvinken; naam en instellingen past ${esc(personName(p.owner_id))} aan.</p>
+    <div class="menu-list">
+      <button type="button" data-pm="duplicate">Eigen kopie maken</button>
+      <button type="button" data-pm="print">Lijst afdrukken</button>
+      <button type="button" data-pm="leave" class="danger-text">Stoppen met deze gedeelde lijst</button>
+    </div>
+    <div class="ed-footer"><span></span><span></span><button type="submit" class="primary">Sluiten</button></div>
+  </form>`;
+  sheet.showModal();
+  sheet.querySelector('.menu-list').addEventListener('click', async e => {
+    const b = e.target.closest('[data-pm]');
+    if (!b) return;
+    if (b.dataset.pm === 'leave') {
+      if (!confirm(`Stoppen met "${p.name}"?\n\nDe lijst verdwijnt bij jou; bij ${personName(p.owner_id)} blijft alles staan. ${personName(p.owner_id)} kan hem later opnieuw met je delen.`)) return;
+      try { await leaveShared(p.id); } catch (ex) { toast(ex.message); return; }
+      sheet.close();
+      toast(`Gestopt met "${p.name}"`);
+      hooks.go('#/projecten');
+    } else if (b.dataset.pm === 'duplicate') duplicateProject(p);
+    else if (b.dataset.pm === 'print') { sheet.close(); setTimeout(() => window.print(), 300); }
+  });
+}
+
+async function duplicateProject(cur) {
+  const items = [...data.items.values()].filter(i => !i.deleted && i.project_id === cur.id);
+  const copy = await saveProject({ ...newProject(`${cur.name} (kopie)`), emoji: cur.emoji, color: cur.color, group_name: isForeign(cur) ? null : cur.group_name, sort_mode: cur.sort_mode });
+  const open = items.filter(i => !i.done_at && !i.archived_at);
+  for (const { id: _old, owner_id: _o, ...i } of open) {
+    await saveItem(newItem({
+      ...i, project_id: copy.id, done_at: null, archived_at: null, my_day: null, reminder_at: null,
+      steps: (i.steps || []).map(s => ({ ...s, id: uid().slice(0, 12), done: false })),
+      created_at: Date.now(), updated_at: Date.now(),
+    }));
+  }
+  sheet.close();
+  toast(`Gedupliceerd: ${open.length} item(s)`);
+  hooks.go(`#/project/${copy.id}`);
+}
+
 export function openProjectMenu(id) {
   const p = data.projects.get(id);
   if (!p) return;
   editingId = null;
+  if (isForeign(p)) return openForeignProjectMenu(p);
   const sortOpts = [['prio', 'Belangrijkheid, dan datum'], ['date', 'Datum'], ['manual', 'Handmatig (slepen)'], ['alpha', 'Alfabetisch'], ['created', 'Nieuwste eerst']]
     .map(([v, l]) => `<option value="${v}"${(p.sort_mode || 'prio') === v ? ' selected' : ''}>${l}</option>`).join('');
   const colors = `<label class="swatch none"><input type="radio" name="color" value=""${!p.color ? ' checked' : ''}><span title="Geen kleur"></span></label>` +
@@ -421,6 +467,7 @@ export function openProjectMenu(id) {
       <datalist id="pm-groups">${allGroups().map(g => `<option value="${esc(g)}">`).join('')}</datalist>
     </div>
     <div class="field"><span class="label">Sortering</span><select name="sort_mode">${sortOpts}</select></div>
+    ${shareHtml(p)}
     <div class="menu-list">
       <button type="button" data-pm="archive">${p.archived ? 'Uit het archief halen' : 'Project archiveren (verbergen)'}</button>
       <button type="button" data-pm="duplicate">Lijst dupliceren</button>
@@ -443,7 +490,11 @@ export function openProjectMenu(id) {
     };
     if (['name', 'emoji', 'color', 'group_name', 'sort_mode'].some(k => (next[k] ?? null) !== (cur[k] ?? null))) await saveProject(next);
   };
-  form.addEventListener('change', save);
+  form.addEventListener('change', e => {
+    const box = e.target.closest('[data-share]');
+    if (box) { toggleShare(id, box.dataset.share, box.checked, box); return; }
+    save();
+  });
   form.addEventListener('submit', save);
   form.querySelector('.menu-list').addEventListener('click', async e => {
     const b = e.target.closest('[data-pm]');
@@ -453,7 +504,8 @@ export function openProjectMenu(id) {
     const items = [...data.items.values()].filter(i => !i.deleted && i.project_id === id);
     if (b.dataset.pm === 'delete') {
       const open = items.filter(i => !i.done_at && !i.archived_at).length;
-      if (!confirm(`Project "${cur.name}" verwijderen?${open ? `\n\nDe ${open} open item(s) gaan naar de Inbox.` : ''}`)) return;
+      const shared = (cur.members || []).length ? `\n\nDe lijst verdwijnt ook bij ${cur.members.map(personName).join(', ')}.` : '';
+      if (!confirm(`Project "${cur.name}" verwijderen?${open ? `\n\nDe ${open} open item(s) gaan naar jouw Inbox.` : ''}${shared}`)) return;
       for (const i of items) await saveItem({ ...i, project_id: null });
       await saveProject({ ...cur, deleted: true });
       sheet.close();
@@ -466,18 +518,7 @@ export function openProjectMenu(id) {
       toast(cur.archived ? `"${cur.name}" teruggezet` : `"${cur.name}" gearchiveerd`);
       hooks.go('#/projecten');
     } else if (b.dataset.pm === 'duplicate') {
-      const copy = await saveProject({ ...newProject(`${cur.name} (kopie)`), emoji: cur.emoji, color: cur.color, group_name: cur.group_name, sort_mode: cur.sort_mode });
-      const open = items.filter(i => !i.done_at && !i.archived_at);
-      for (const { id: _old, ...i } of open) {
-        await saveItem(newItem({
-          ...i, project_id: copy.id, done_at: null, archived_at: null, my_day: null, reminder_at: null,
-          steps: (i.steps || []).map(s => ({ ...s, id: uid().slice(0, 12), done: false })),
-          created_at: Date.now(), updated_at: Date.now(),
-        }));
-      }
-      sheet.close();
-      toast(`Gedupliceerd: ${open.length} item(s)`);
-      hooks.go(`#/project/${copy.id}`);
+      duplicateProject(cur);
     } else if (b.dataset.pm === 'print') {
       sheet.close();
       setTimeout(() => window.print(), 300);
@@ -492,6 +533,7 @@ export function openMenu() {
   sheet.innerHTML = `<form class="editor menu" method="dialog">
     <div class="sheet-handle" aria-hidden="true"></div>
     <h2>Todo</h2>
+    ${hooks.me()?.name ? `<p class="muted">Ingelogd als <b>${esc(hooks.me().name)}</b></p>` : ''}
     <p class="muted">Laatst gesynchroniseerd: ${esc(last)}${data.pending ? ` · ${data.pending} wijziging(en) wachten` : ''}${data.error ? `<br>${esc(data.error)}` : ''}</p>
     <div class="menu-list">
       <button type="button" data-menu="notify">Meldingen en ochtendoverzicht</button>
@@ -502,6 +544,8 @@ export function openMenu() {
       <button type="button" data-menu="import">Lijst importeren (uit mail of tekst)</button>
       <a href="api/export" download>Exporteren (JSON-bestand)</a>
       <button type="button" data-menu="help">Hulp bij snel invoeren</button>
+      ${hooks.me()?.admin ? '<button type="button" data-menu="users">Gebruikers (account voor iemand anders)</button>' : ''}
+      ${hooks.me() && !hooks.me().admin ? '<button type="button" data-menu="password">Wachtwoord wijzigen</button>' : ''}
       ${INGRESS ? '' : '<button type="button" data-menu="logout" class="danger-text">Uitloggen op dit apparaat</button>'}
     </div>
     <p class="muted small">Versie ${esc(hooks.me()?.version || '?')}</p>
@@ -518,6 +562,8 @@ export function openMenu() {
     if (m === 'import') showImport(sheet, hooks);
     if (m === 'ms') showMicrosoft(sheet, hooks);
     if (m === 'notify') showNotify();
+    if (m === 'users') showUsers(sheet, hooks);
+    if (m === 'password') showPassword(sheet);
     if (m === 'print') { sheet.close(); setTimeout(() => window.print(), 300); }
     if (m === 'logout') {
       if (data.pending && !confirm(`Er zijn nog ${data.pending} wijziging(en) die niet verstuurd zijn. Toch uitloggen?`)) return;

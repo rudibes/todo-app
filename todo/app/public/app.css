@@ -517,3 +517,16 @@ body.selecting .main-wrap { padding-bottom: calc(var(--tabbar-h) + var(--safe-b)
 @media (min-width: 900px) {
   .selbar { left: 50%; transform: translateX(-50%); bottom: 16px; width: min(760px, calc(100vw - 300px)); border: 1px solid var(--line); border-radius: 14px; margin-left: 130px; }
 }
+
+/* 0.6.0: gebruikers en gedeelde lijsten */
+.shared-mark { margin-left: 6px; font-size: 13px; }
+.share-field .checkline { padding: 4px 0; }
+.user-list { list-style: none; margin: 0 0 8px; padding: 0; border: 1px solid var(--line); border-radius: var(--radius); }
+.user-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 10px 12px; }
+.user-row + .user-row { border-top: 1px solid var(--line); }
+.user-name { font-weight: 600; }
+.user-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+.editor h3 { margin: 8px 0 0; font-size: 16px; }
+.notice { background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
+.notice .ed-row { display: flex; gap: 8px; }
+.notice input { flex: 1; min-width: 0; height: 40px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
