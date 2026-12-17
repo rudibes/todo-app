@@ -389,7 +389,11 @@ function renderStatus() {
   const btn = $('#sync-btn');
   let cls = 'ok', text = 'Bijgewerkt';
   if (data.status === 'syncing') { cls = 'busy'; text = 'Bezig…'; }
-  else if (data.status === 'offline') { cls = 'warn'; text = data.pending ? `Offline · ${data.pending} wachten` : 'Offline'; }
+  else if (data.status === 'offline') {
+    cls = 'warn';
+    text = navigator.onLine === false ? 'Geen internet' : 'Server onbereikbaar';
+    if (data.pending) text += ` · ${data.pending} wachten`;
+  }
   else if (data.status === 'error') { cls = 'bad'; text = 'Syncfout'; }
   else if (data.status === 'auth') { cls = 'bad'; text = 'Inloggen'; }
   else if (data.pending) { cls = 'warn'; text = `${data.pending} wachten`; }
@@ -949,7 +953,42 @@ $('#sidebar').addEventListener('click', e => {
   const b = e.target.closest('[data-side-collapse]');
   if (b) { toggleCollapsed(b.dataset.sideCollapse); renderNav(); }
 });
-$('#sync-btn').addEventListener('click', () => { if (data.status === 'auth') showLogin(); else sync(); });
+$('#sync-btn').addEventListener('click', async () => {
+  if (data.status === 'auth') return showLogin();
+  await sync();
+  if (data.status === 'offline') showOfflineHelp();
+});
+
+// Uitleg als de server niet te bereiken is (meestal: Tailscale staat uit).
+function showOfflineHelp() {
+  const noNet = navigator.onLine === false;
+  const steps = noNet
+    ? '<p>Je telefoon of laptop heeft geen internet. Zet wifi of mobiele data aan.</p>'
+    : INGRESS
+      ? '<p>Home Assistant is niet te bereiken. Controleer of je thuis bent of verbinding hebt met Home Assistant.</p>'
+      : `<p>Je hebt internet, maar de todo-server thuis is niet te bereiken. Meestal staat <b>Tailscale</b> uit.</p>
+        <ol>
+          <li>Open de <b>Tailscale</b>-app en tik op <b>Connect</b>. Vraagt hij om in te loggen, log dan in met hetzelfde account.</li>
+          <li>Kom terug en tik op <b>Opnieuw proberen</b>.</li>
+        </ol>
+        <p class="muted small">Zodat het niet steeds gebeurt (Android): Instellingen → Netwerk en internet → VPN → tandwiel bij Tailscale → <b>Altijd-aan VPN</b>. En bij Apps → Tailscale → Batterij → <b>Onbeperkt</b>.</p>`;
+  sheet.innerHTML = `<form class="editor" method="dialog">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <h2>${noNet ? 'Geen internet' : 'Server niet bereikbaar'}</h2>
+    ${steps}
+    <p class="muted small">Je kunt gewoon doorwerken. ${data.pending ? `${data.pending} wijziging(en) wachten en worden` : 'Wijzigingen worden'} verstuurd zodra er weer verbinding is.</p>
+    <div class="ed-footer"><button type="submit" class="secondary">Sluiten</button><span></span><button type="button" class="primary" id="off-retry">Opnieuw proberen</button></div>
+  </form>`;
+  sheet.showModal();
+  sheet.querySelector('#off-retry').onclick = async e => {
+    e.target.disabled = true;
+    e.target.textContent = 'Bezig…';
+    await sync();
+    if (data.status === 'offline') { e.target.disabled = false; e.target.textContent = 'Lukt nog niet · opnieuw'; return; }
+    sheet.close();
+    toast('Weer verbonden');
+  };
+}
 
 document.addEventListener('keydown', e => {
   const typing = e.target.closest('input, textarea, select, [contenteditable]') || sheet.open;

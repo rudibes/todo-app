@@ -1,6 +1,6 @@
 // Service worker: zorgt dat de app ook zonder verbinding opent.
 // Verhoog VERSION bij elke nieuwe versie van de app.
-const VERSION = '0.6.0';
+const VERSION = '0.6.1';
 const CACHE = `todo-${VERSION}`;
 const SHELL = [
   './',

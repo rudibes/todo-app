@@ -1,5 +1,9 @@
 # Wijzigingen
 
+## 0.6.1
+- Duidelijker als de server niet te bereiken is: **"Server onbereikbaar"** (of "Geen internet") in plaats van "Offline".
+  Tik erop voor uitleg (meestal staat Tailscale uit) en **Opnieuw proberen**.
+
 ## 0.6.0 — meerdere gebruikers en gedeelde lijsten
 - **Eigen accounts** (menu ⋯ → Gebruikers, alleen voor de beheerder): aanmaken, hernoemen, nieuw wachtwoord, verwijderen.
   Inloggen met naam en wachtwoord; de beheerder laat de naam leeg.
